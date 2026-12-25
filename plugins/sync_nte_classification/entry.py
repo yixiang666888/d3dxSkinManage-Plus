@@ -119,6 +119,11 @@ class Plugin(PluginBase):
         self._active = True
         self._running = False
         self._task: BackgroundTask | None = None
+        self._dlg = None
+        self._dlg_label = None
+        self._dlg_bar = None
+        self._dlg_cancel = None
+        self._cancel_requested = False
         self._groups: list = []
         self._done_groups = 0
         ctx.commands.register(COMMAND_ID, self._on_sync_command)
@@ -128,6 +133,10 @@ class Plugin(PluginBase):
         if self._task is not None:
             self._task.cancel()
         self._task = None
+        self._dlg = None
+        self._dlg_label = None
+        self._dlg_bar = None
+        self._dlg_cancel = None
 
     # ---- 触发 ----
 
@@ -135,9 +144,12 @@ class Plugin(PluginBase):
         self._maybe_sync()
 
     def _maybe_sync(self) -> None:
-        if not self._active or self._running:
+        if not self._active:
             return
         ctx = self._ctx
+        if self._running:
+            ctx.ui.notify("同步任务已在进行中，请等待完成", "warning")
+            return
         try:
             game_id = ctx.game.current_game_id()
             if not game_id or game_id != TARGET_GAME_ID:
@@ -154,17 +166,117 @@ class Plugin(PluginBase):
             ]
             dry_run = bool(ctx.configuration.get("dry_run"))
             thumb_field = ctx.configuration.get("thumb_field") or "iconGacha"
+            # 宿主线程取好存储目录传给 worker：worker 在后台线程，碰 ctx 接口会触发线程守卫。
+            storage_dir = str(ctx.storage.dir)
         except Exception as error:  # noqa: BLE001 - 守卫阶段失败不打断宿主
             ctx.logger.error(f"同步守卫检查失败: {error}")
             return
         self._running = True
-        worker = lambda task_context: self._worker(task_context, chars, dry_run, thumb_field)  # noqa: E731
+        self._cancel_requested = False
+        worker = lambda task_context: self._worker(task_context, chars, dry_run, thumb_field, storage_dir)  # noqa: E731
         self._task = ctx.tasks.run(worker, title="同步异能者分类")
+        # 先订进度再订完成：完成回调可能同步触发并清空 self._task。
+        ctx.subscriptions.add(self._task.on_progress(self._on_task_progress))
         ctx.subscriptions.add(self._task.on_finished(self._on_task_finished))
+        # 模态对话框的 exec() 会阻塞当前线程，必须在任务启动之后打开。
+        self._open_progress_dialog()
+
+    # ---- 进度弹框 ----
+
+    def _open_progress_dialog(self) -> None:
+        """展示模态进度弹框；无 PySide6 或缺 ui:views 权限时退回纯 notify 路径。"""
+        ctx = self._ctx
+        try:
+            from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
+        except Exception:  # noqa: BLE001 - 无界面环境没有 PySide6
+            return
+        try:
+            widget = QDialog()
+            layout = QVBoxLayout(widget)
+            self._dlg_label = QLabel("正在准备同步任务…")
+            self._dlg_bar = QProgressBar()
+            self._dlg_bar.setRange(0, 100)
+            self._dlg_bar.setValue(0)
+            self._dlg_cancel = QPushButton("取消")
+            self._dlg_cancel.clicked.connect(self._on_cancel_clicked)
+            layout.addWidget(self._dlg_label)
+            layout.addWidget(self._dlg_bar)
+            layout.addWidget(self._dlg_cancel)
+            dialog = ctx.ui.show_dialog(widget, title="异环角色分类同步", modal=True)
+        except Exception as error:  # noqa: BLE001 - 弹框失败不影响同步本身
+            ctx.logger.warning(f"进度弹框打开失败: {error}")
+            self._dlg_label = None
+            self._dlg_bar = None
+            self._dlg_cancel = None
+            return
+        if dialog is None:
+            return
+        self._dlg = dialog
+        dialog.finished.connect(self._on_dialog_finished)
+
+    def _set_progress(self, fraction: float, message: str) -> None:
+        if self._dlg_label is None or self._dlg_bar is None:
+            return
+        try:
+            self._dlg_label.setText(message or "")
+            self._dlg_bar.setValue(max(0, min(100, int(round(fraction * 100)))))
+        except Exception:  # noqa: BLE001 - 控件可能已销毁
+            pass
+
+    def _set_label(self, message: str) -> None:
+        if self._dlg_label is None:
+            return
+        try:
+            self._dlg_label.setText(message or "")
+        except Exception:  # noqa: BLE001 - 控件可能已销毁
+            pass
+
+    def _mark_dialog_done(self, message: str) -> None:
+        self._set_label(message)
+        if self._dlg_cancel is not None:
+            try:
+                self._dlg_cancel.setText("关闭")
+            except Exception:  # noqa: BLE001 - 控件可能已销毁
+                pass
+
+    def _finish_dialog(self, message: str) -> None:
+        self._set_progress(1.0, message)
+        self._mark_dialog_done(message)
+
+    def _on_cancel_clicked(self) -> None:
+        task = self._task
+        if task is None or task.done:
+            self._close_dialog()
+            return
+        self._cancel_requested = True
+        task.cancel()
+        self._set_label("已请求取消，等待任务停止…")
+
+    def _close_dialog(self) -> None:
+        dialog = self._dlg
+        self._dlg = None
+        if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:  # noqa: BLE001 - 关闭失败不影响取消
+                pass
+
+    def _on_dialog_finished(self, *_args) -> None:
+        task = self._task
+        self._dlg = None
+        self._dlg_label = None
+        self._dlg_bar = None
+        self._dlg_cancel = None
+        if task is not None and not task.done:
+            self._cancel_requested = True
+            task.cancel()
+
+    def _on_task_progress(self, progress) -> None:
+        self._set_progress(progress.fraction, progress.message)
 
     # ---- 后台任务 ----
 
-    def _worker(self, task_context, chars: list, dry_run: bool, thumb_field: str) -> dict:
+    def _worker(self, task_context, chars: list, dry_run: bool, thumb_field: str, storage_dir: str) -> dict:
         task_context.raise_if_cancelled()
         wiki = _fetch_wiki()
         plan = _compute_plan(wiki, chars)
@@ -175,11 +287,20 @@ class Plugin(PluginBase):
             "skins": 0,
             "cat_ids": {item["name"]: item["id"] for item in chars if item["node_type"] == "category"},
         }
+        attempt_total = sum(1 for group in plan if group["base"])
+        if dry_run:
+            task_context.report_progress(0.6, "预览模式：仅拉取角色清单")
+        attempted = 0
         for group in plan:
             result["bases"] += 1 if group["base"] else 0
             result["skins"] += len(group["skins"])
             if dry_run or not group["base"]:
                 continue
+            attempted += 1
+            task_context.report_progress(
+                0.02 + 0.58 * attempted / max(1, attempt_total),
+                f"下载头像 {attempted}/{attempt_total}",
+            )
             url = ""
             order = tuple(dict.fromkeys((thumb_field, "iconGacha", "iconBig", "icon")))
             for field in order:
@@ -209,11 +330,13 @@ class Plugin(PluginBase):
                 else:
                     raise RuntimeError(f"头像下载失败: {last_err}")
                 image = Image.open(io.BytesIO(raw)).convert("RGBA")
-                target = os.path.join(str(self._ctx.storage.dir), f"thumb_{group['base']}.png")
+                target = os.path.join(storage_dir, f"thumb_{group['base']}.png")
                 image.save(target, "PNG")
                 group["thumb"] = target
             except Exception as error:  # noqa: BLE001 - 单张头像失败不影响其余
                 self._ctx.logger.warning(f"角色 {group['base']} 头像下载失败: {error}")
+        if not dry_run:
+            task_context.report_progress(0.6, "头像下载完成")
         return result
 
     # ---- 宿主线程回调 ----
@@ -226,10 +349,12 @@ class Plugin(PluginBase):
         ctx = self._ctx
         if result.cancelled:
             ctx.logger.info("异环角色分类同步已取消")
+            self._mark_dialog_done("已取消同步")
             return
         if not result.ok:
             ctx.logger.error(f"异环角色分类同步失败: {result.error}")
             ctx.ui.notify(f"异环角色分类同步失败：{result.error}", "error")
+            self._mark_dialog_done(f"同步失败：{result.error}")
             return
         value = result.value or {}
         plan = value.get("plan") or []
@@ -239,9 +364,11 @@ class Plugin(PluginBase):
                 "info",
             )
             ctx.logger.info(f"预览：待创建角色 {value.get('bases', 0)}，皮肤 {value.get('skins', 0)}")
+            self._finish_dialog(f"[预览] 将创建角色 {value.get('bases', 0)} 个、皮肤 {value.get('skins', 0)} 个")
             return
         if not plan:
             ctx.logger.info("分类已是最新，无需创建")
+            self._finish_dialog("分类已是最新，无需创建")
             return
         self._groups = plan
         self._done_groups = 0
@@ -261,6 +388,9 @@ class Plugin(PluginBase):
                 missing.append(name)
 
         def step(index: int) -> None:
+            if self._cancel_requested:
+                ctx.logger.info("同步已取消")
+                return
             if index >= len(missing):
                 self._submit_groups()
                 return
@@ -274,6 +404,10 @@ class Plugin(PluginBase):
                     ctx.logger.info(f"已补建分类 {_name}")
                 else:
                     ctx.logger.error(f"补建分类 {_name} 失败: {result.error}")
+                self._set_progress(
+                    0.62 + 0.08 * (_index + 1) / max(1, len(missing)),
+                    f"补建分类 {_index + 1}/{len(missing)}",
+                )
                 step(_index + 1)
 
             task.on_finished(callback)
@@ -281,6 +415,9 @@ class Plugin(PluginBase):
         step(0)
 
     def _submit_groups(self) -> None:
+        if self._cancel_requested:
+            self._ctx.logger.info("同步已取消")
+            return
         skipped = 0
         actionable = []
         for group in self._groups:
@@ -297,6 +434,7 @@ class Plugin(PluginBase):
         if not actionable:
             self._finish_group()
             return
+        self._set_progress(0.7, f"开始创建角色节点，共 {len(actionable)} 组")
         for group in actionable:
             self._create_group(group)
 
@@ -316,6 +454,8 @@ class Plugin(PluginBase):
 
     def _after_base(self, group: dict, result) -> None:
         ctx = self._ctx
+        for warning in result.warnings:
+            ctx.logger.warning(f"创建角色节点 {group['base']}：{warning}")
         if not result.ok:
             ctx.logger.error(f"创建角色节点 {group['base']} 失败: {result.error}")
             self._finish_group()
@@ -332,14 +472,23 @@ class Plugin(PluginBase):
         )
 
         def callback(result, _index=index) -> None:
+            for warning in result.warnings:
+                self._ctx.logger.warning(f"创建皮肤节点 {skins[_index]}：{warning}")
             if not result.ok:
                 self._ctx.logger.error(f"创建皮肤节点 {skins[_index]} 失败: {result.error}")
+            if self._cancel_requested:
+                self._ctx.logger.info("同步已取消")
+                return
             self._create_skins(group, parent_id, _index + 1)
 
         task.on_finished(callback)
 
     def _finish_group(self) -> None:
         self._done_groups += 1
+        self._set_progress(
+            0.7 + 0.28 * self._done_groups / max(1, len(self._groups)),
+            f"已创建角色 {self._done_groups}/{len(self._groups)}（含皮肤）",
+        )
         if self._done_groups < len(self._groups):
             return
         groups = self._groups
@@ -348,8 +497,10 @@ class Plugin(PluginBase):
         bases = sum(1 for group in groups if group["base"])
         skins = sum(len(group["skins"]) for group in groups)
         cats = len(self._new_cats)
-        self._ctx.logger.info(f"同步完成：新建分类 {cats}，创建角色 {bases}，皮肤 {skins}")
+        summary = f"同步完成：新建分类 {cats}，创建角色 {bases}，皮肤 {skins}"
+        self._ctx.logger.info(summary)
         self._ctx.ui.notify(f"异环角色分类同步完成：分类 {cats}，角色 {bases}，皮肤 {skins}", "success")
+        self._finish_dialog(summary)
 
     def _cleanup_thumbs(self, groups: list) -> None:
         for group in groups:
