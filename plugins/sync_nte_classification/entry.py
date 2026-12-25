@@ -122,7 +122,6 @@ class Plugin(PluginBase):
         self._dlg = None
         self._dlg_label = None
         self._dlg_bar = None
-        self._dlg_cancel = None
         self._cancel_requested = False
         self._groups: list = []
         self._done_groups = 0
@@ -136,7 +135,6 @@ class Plugin(PluginBase):
         self._dlg = None
         self._dlg_label = None
         self._dlg_bar = None
-        self._dlg_cancel = None
 
     # ---- 触发 ----
 
@@ -187,7 +185,7 @@ class Plugin(PluginBase):
         """展示模态进度弹框；无 PySide6 或缺 ui:views 权限时退回纯 notify 路径。"""
         ctx = self._ctx
         try:
-            from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
+            from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QVBoxLayout
         except Exception:  # noqa: BLE001 - 无界面环境没有 PySide6
             return
         try:
@@ -197,17 +195,13 @@ class Plugin(PluginBase):
             self._dlg_bar = QProgressBar()
             self._dlg_bar.setRange(0, 100)
             self._dlg_bar.setValue(0)
-            self._dlg_cancel = QPushButton("取消")
-            self._dlg_cancel.clicked.connect(self._on_cancel_clicked)
             layout.addWidget(self._dlg_label)
             layout.addWidget(self._dlg_bar)
-            layout.addWidget(self._dlg_cancel)
             dialog = ctx.ui.show_dialog(widget, title="异环角色分类同步", modal=True)
         except Exception as error:  # noqa: BLE001 - 弹框失败不影响同步本身
             ctx.logger.warning(f"进度弹框打开失败: {error}")
             self._dlg_label = None
             self._dlg_bar = None
-            self._dlg_cancel = None
             return
         if dialog is None:
             return
@@ -231,42 +225,14 @@ class Plugin(PluginBase):
         except Exception:  # noqa: BLE001 - 控件可能已销毁
             pass
 
-    def _mark_dialog_done(self, message: str) -> None:
-        self._set_label(message)
-        if self._dlg_cancel is not None:
-            try:
-                self._dlg_cancel.setText("关闭")
-            except Exception:  # noqa: BLE001 - 控件可能已销毁
-                pass
-
     def _finish_dialog(self, message: str) -> None:
         self._set_progress(1.0, message)
-        self._mark_dialog_done(message)
-
-    def _on_cancel_clicked(self) -> None:
-        task = self._task
-        if task is None or task.done:
-            self._close_dialog()
-            return
-        self._cancel_requested = True
-        task.cancel()
-        self._set_label("已请求取消，等待任务停止…")
-
-    def _close_dialog(self) -> None:
-        dialog = self._dlg
-        self._dlg = None
-        if dialog is not None:
-            try:
-                dialog.close()
-            except Exception:  # noqa: BLE001 - 关闭失败不影响取消
-                pass
 
     def _on_dialog_finished(self, *_args) -> None:
         task = self._task
         self._dlg = None
         self._dlg_label = None
         self._dlg_bar = None
-        self._dlg_cancel = None
         if task is not None and not task.done:
             self._cancel_requested = True
             task.cancel()
@@ -349,12 +315,12 @@ class Plugin(PluginBase):
         ctx = self._ctx
         if result.cancelled:
             ctx.logger.info("异环角色分类同步已取消")
-            self._mark_dialog_done("已取消同步")
+            self._set_label("已取消同步")
             return
         if not result.ok:
             ctx.logger.error(f"异环角色分类同步失败: {result.error}")
             ctx.ui.notify(f"异环角色分类同步失败：{result.error}", "error")
-            self._mark_dialog_done(f"同步失败：{result.error}")
+            self._set_label(f"同步失败：{result.error}")
             return
         value = result.value or {}
         plan = value.get("plan") or []
