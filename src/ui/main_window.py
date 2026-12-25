@@ -2809,7 +2809,9 @@ class MainWindow(QMainWindow):
                         return
                     results = []
                     for entry in entries:
-                        result = self._mod_manager.disable_batch_step(replace(entry, park=True))
+                        # 角色切换时直接删除冲突 Mod 的部署副本，不停放为 DISABLED_ 目录：
+                        # 不会自动排除 DISABLED* 前缀的加载器会把它当作启用 Mod 加载。
+                        result = self._mod_manager.disable_batch_step(replace(entry, park=False))
                         results.append(result)
                         if not result.ok:
                             break
