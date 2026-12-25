@@ -1,0 +1,50 @@
+{
+  "id": "sync_nte_classification",
+  "name": "异环角色分类同步",
+  "version": "2.0.0",
+  "apiVersion": "2.0",
+  "entry": "entry.py",
+  "author": "DeepSeek Harness",
+  "description": "启动或切换游戏时从 Everness wiki 拉取异能者列表，为缺失的角色/皮肤创建分类节点并下载全身立绘头像；只增不删。",
+  "permissions": [
+    "mods:read",
+    "mods:write",
+    "network",
+    "background",
+    "storage",
+    "ui:settings",
+    "ui:menus"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "sync_nte_classification.sync_now",
+        "title": "立即同步角色分类"
+      }
+    ],
+    "menus": {
+      "character-context": [
+        {
+          "command": "sync_nte_classification.sync_now",
+          "when": "always"
+        }
+      ]
+    },
+    "settings": [
+      {
+        "key": "thumb_field",
+        "type": "str",
+        "default": "iconGacha",
+        "title": "头像源字段",
+        "description": "wiki 角色字段名：iconGacha（全身立绘）/ iconBig / icon，按此顺序回退。"
+      },
+      {
+        "key": "dry_run",
+        "type": "bool",
+        "default": false,
+        "title": "只预览不写入",
+        "description": "开启后仅通知将要创建的内容，不创建节点、不下载头像。"
+      }
+    ]
+  }
+}
