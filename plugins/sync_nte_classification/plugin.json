@@ -1,11 +1,11 @@
 {
   "id": "sync_nte_classification",
   "name": "异环角色分类同步",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "apiVersion": "2.0",
   "entry": "entry.py",
   "author": "DeepSeek Harness",
-  "description": "手动点击「立即同步角色分类」：从 Everness wiki 拉取异能者列表，自动补建缺失分类、创建缺失角色/皮肤并下载全身立绘头像；模态弹框显示进度且可取消；只增不删。",
+  "description": "手动点击「立即同步角色分类」：从 Everness wiki 拉取异能者列表，自动补建缺失分类、创建缺失角色/皮肤并下载角色全身立绘与皮肤时装立绘缩略图；模态弹框显示进度且可取消；只增不删。",
   "permissions": [
     "mods:read",
     "mods:write",

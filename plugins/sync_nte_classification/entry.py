@@ -65,6 +65,32 @@ def _fetch_wiki() -> list:
     raise RuntimeError(f"获取角色列表失败（已重试 {RETRIES} 次）: {last_err}")
 
 
+def _download_any(urls: tuple) -> bytes:
+    """按候选顺序下载，单张重试 RETRIES 次；全部失败抛错（如 404 换下一候选）。"""
+    last_err = None
+    for url in urls:
+        for _ in range(RETRIES):
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                    return response.read()
+            except Exception as error:  # noqa: BLE001 - 瞬时错误重试同一候选
+                last_err = error
+    raise RuntimeError(f"缩略图下载失败: {last_err}")
+
+
+def _cap_image(image: Image.Image, max_side: int = 1024) -> Image.Image:
+    """长边超过 max_side 时等比缩小（portraitImg 2160 档立绘作为节点资产过大）。"""
+    width, height = image.size
+    side = max(width, height)
+    if side > max_side:
+        scale = max_side / side
+        image = image.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))), Image.LANCZOS
+        )
+    return image
+
+
 def _compute_plan(wiki: list, chars: list) -> list:
     """对比 wiki 与当前分类节点快照，返回待创建分组列表。
 
@@ -104,6 +130,7 @@ def _compute_plan(wiki: list, chars: list) -> list:
                 "category_name": category_name,
                 "base": name if base_missing else "",
                 "skins": skins,
+                "skin_thumbs": {},
                 "thumb": "",
             }
         )
@@ -254,7 +281,7 @@ class Plugin(PluginBase):
         }
         attempt_total = sum(1 for group in plan if group["base"])
         if dry_run:
-            task_context.report_progress(0.6, "预览模式：仅拉取角色清单")
+            task_context.report_progress(0.9, "预览模式：仅拉取角色清单")
         attempted = 0
         for group in plan:
             result["bases"] += 1 if group["base"] else 0
@@ -263,45 +290,71 @@ class Plugin(PluginBase):
                 continue
             attempted += 1
             task_context.report_progress(
-                0.02 + 0.58 * attempted / max(1, attempt_total),
+                0.02 + 0.48 * attempted / max(1, attempt_total),
                 f"下载头像 {attempted}/{attempt_total}",
             )
-            url = ""
             order = tuple(dict.fromkeys((thumb_field, "iconGacha", "iconBig", "icon")))
+            urls = []
             for field in order:
-                candidate = ""
                 for character in wiki:
                     if character.get("name") == group["base"]:
                         candidate = _icon_url(character.get(field))
+                        if candidate and candidate not in urls:
+                            urls.append(candidate)
                         break
-                if candidate:
-                    url = candidate
-                    break
-            if not url:
+            if not urls:
                 self._ctx.logger.warning(f"角色 {group['base']} 无可用头像链接，跳过头像")
                 continue
             task_context.raise_if_cancelled()
             try:
-                raw = b""
-                last_err = None
-                for _ in range(RETRIES):
-                    try:
-                        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-                        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-                            raw = response.read()
-                        break
-                    except Exception as error:  # noqa: BLE001 - 单张头像重试
-                        last_err = error
-                else:
-                    raise RuntimeError(f"头像下载失败: {last_err}")
-                image = Image.open(io.BytesIO(raw)).convert("RGBA")
+                raw = _download_any(tuple(urls))
+                image = _cap_image(Image.open(io.BytesIO(raw)).convert("RGBA"))
                 target = os.path.join(storage_dir, f"thumb_{group['base']}.png")
                 image.save(target, "PNG")
                 group["thumb"] = target
             except Exception as error:  # noqa: BLE001 - 单张头像失败不影响其余
                 self._ctx.logger.warning(f"角色 {group['base']} 头像下载失败: {error}")
+        # 皮肤缩略图：wiki 时装 displayIcon 立绘，回退 headIconBig → icon。
+        skin_urls = {}
+        for character in wiki:
+            cname = character.get("name")
+            if not cname or cname in EXCLUDE_NAMES:
+                continue
+            for fashion in character.get("fashion") or []:
+                fname = fashion.get("name")
+                if not fname:
+                    continue
+                cands = []
+                for field in ("headIconBig", "headIcon", "icon"):
+                    candidate = _icon_url(fashion.get(field))
+                    if candidate and candidate not in cands:
+                        cands.append(candidate)
+                if cands:
+                    skin_urls[f"{cname}·{fname}"] = tuple(cands)
+        skin_total = sum(len(group["skins"]) for group in plan)
+        done_skins = 0
         if not dry_run:
-            task_context.report_progress(0.6, "头像下载完成")
+            for group in plan:
+                for skin in group["skins"]:
+                    skin_cands = skin_urls.get(skin, ())
+                    if not skin_cands:
+                        self._ctx.logger.warning(f"皮肤 {skin} 无可用缩略图链接，跳过缩略图")
+                        continue
+                    task_context.raise_if_cancelled()
+                    done_skins += 1
+                    task_context.report_progress(
+                        0.5 + 0.4 * done_skins / max(1, skin_total),
+                        f"下载皮肤头像 {done_skins}/{skin_total}",
+                    )
+                    try:
+                        raw = _download_any(skin_cands)
+                        image = _cap_image(Image.open(io.BytesIO(raw)).convert("RGBA"))
+                        target = os.path.join(storage_dir, f"thumb_skin_{skin}.png")
+                        image.save(target, "PNG")
+                        group["skin_thumbs"][skin] = target
+                    except Exception as error:  # noqa: BLE001 - 单张皮肤缩略图失败不影响其余
+                        self._ctx.logger.warning(f"皮肤 {skin} 缩略图下载失败: {error}")
+            task_context.report_progress(0.9, "头像下载完成")
         return result
 
     # ---- 宿主线程回调 ----
@@ -370,7 +423,7 @@ class Plugin(PluginBase):
                 else:
                     ctx.logger.error(f"补建分类 {_name} 失败: {result.error}")
                 self._set_progress(
-                    0.62 + 0.08 * (_index + 1) / max(1, len(missing)),
+                    0.90 + 0.02 * (_index + 1) / max(1, len(missing)),
                     f"补建分类 {_index + 1}/{len(missing)}",
                 )
                 step(_index + 1)
@@ -399,7 +452,7 @@ class Plugin(PluginBase):
         if not actionable:
             self._finish_group()
             return
-        self._set_progress(0.7, f"开始创建角色节点，共 {len(actionable)} 组")
+        self._set_progress(0.92, f"开始创建角色节点，共 {len(actionable)} 组")
         for group in actionable:
             self._create_group(group)
 
@@ -434,7 +487,11 @@ class Plugin(PluginBase):
             self._finish_group()
             return
         task = self._ctx.game.create_category(
-            skins[index], parent_id=parent_id, node_type="character", exist_ok=True
+            skins[index],
+            parent_id=parent_id,
+            node_type="character",
+            thumbnail_path=(group.get("skin_thumbs") or {}).get(skins[index], ""),
+            exist_ok=True,
         )
 
         def callback(result, _index=index) -> None:
@@ -452,7 +509,7 @@ class Plugin(PluginBase):
     def _finish_group(self) -> None:
         self._done_groups += 1
         self._set_progress(
-            0.7 + 0.28 * self._done_groups / max(1, len(self._groups)),
+            0.93 + 0.06 * self._done_groups / max(1, len(self._groups)),
             f"已创建角色 {self._done_groups}/{len(self._groups)}（含皮肤）",
         )
         if self._done_groups < len(self._groups):
@@ -470,9 +527,10 @@ class Plugin(PluginBase):
 
     def _cleanup_thumbs(self, groups: list) -> None:
         for group in groups:
-            path = group.get("thumb")
-            if path and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+            paths = [group.get("thumb"), *(group.get("skin_thumbs") or {}).values()]
+            for path in paths:
+                if path and os.path.isfile(path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
