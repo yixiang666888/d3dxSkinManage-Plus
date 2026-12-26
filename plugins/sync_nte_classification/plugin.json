@@ -1,7 +1,7 @@
 {
   "id": "sync_nte_classification",
   "name": "异环角色分类同步",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "apiVersion": "2.0",
   "entry": "entry.py",
   "author": "DeepSeek Harness",

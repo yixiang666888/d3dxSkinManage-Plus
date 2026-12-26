@@ -103,7 +103,6 @@ def _compute_plan(wiki: list, chars: list) -> list:
                 "category_id": category["id"] if category else "",
                 "category_name": category_name,
                 "base": name if base_missing else "",
-                "base_existing_id": "" if base_missing else existing[name]["id"],
                 "skins": skins,
                 "thumb": "",
             }
@@ -416,7 +415,7 @@ class Plugin(PluginBase):
             )
             task.on_finished(lambda result, g=group: self._after_base(g, result))
         else:
-            self._create_skins(group, group["base_existing_id"], 0)
+            self._create_skins(group, group["category_id"], 0)
 
     def _after_base(self, group: dict, result) -> None:
         ctx = self._ctx
@@ -426,9 +425,10 @@ class Plugin(PluginBase):
             ctx.logger.error(f"创建角色节点 {group['base']} 失败: {result.error}")
             self._finish_group()
             return
-        self._create_skins(group, result.node_id, 0)
+        self._create_skins(group, group["category_id"], 0)
 
     def _create_skins(self, group: dict, parent_id: str, index: int) -> None:
+        # 皮肤与角色基础节点同级（直接挂分类下），不嵌在角色节点内。
         skins = group["skins"]
         if index >= len(skins):
             self._finish_group()
