@@ -529,47 +529,64 @@ class ModManager:
     # 角色 CRUD
 
     def get_character(self, node_id: str, game_id: str | None = None) -> Node | None:
-        """查询指定游戏节点及直属 Mod 计数，并解析缩略图逻辑引用；节点缺失时返回 None。"""
+        """查询指定游戏节点及子树 Mod 计数，并解析缩略图逻辑引用；节点缺失时返回 None。"""
         gid = game_id or self.current_game_id
         row = (
             self._index._db()
             .execute(
-                "SELECT n.*,COUNT(m.mod_id) AS mod_count,"
-                "COALESCE(SUM(d.state='active'),0) AS enabled_count "
-                "FROM nodes n LEFT JOIN mods m ON m.node_id=n.id "
-                "LEFT JOIN deployment_records d ON d.mod_id=m.mod_id "
-                "WHERE n.id=? AND n.game_id=? GROUP BY n.id",
-                (node_id, gid),
+                "WITH RECURSIVE subtree(root_id, node_id) AS ("
+                "  SELECT id, id FROM nodes WHERE game_id=?"
+                "  UNION ALL"
+                "  SELECT s.root_id, n.id FROM nodes n JOIN subtree s ON n.parent_id=s.node_id WHERE n.game_id=?"
+                ") "
+                "SELECT n.*,"
+                "(SELECT COUNT(*) FROM mods m JOIN subtree s ON s.node_id=m.node_id WHERE s.root_id=n.id) AS mod_count,"
+                "(SELECT COALESCE(SUM(d.state='active'),0) FROM mods m JOIN subtree s ON s.node_id=m.node_id "
+                "JOIN deployment_records d ON d.mod_id=m.mod_id WHERE s.root_id=n.id) AS enabled_count "
+                ","
+                "(SELECT COUNT(*) FROM nodes c WHERE c.parent_id=n.id AND c.node_type='character') AS child_char_count "
+                "FROM nodes n WHERE n.id=? AND n.game_id=?",
+                (gid, gid, node_id, gid),
             )
             .fetchone()
         )
         if row is None:
             return None
         node = Node.from_row(row)
-        node.mod_count, node.enabled_count = row["mod_count"], row["enabled_count"]
+        # 分类行分母 = 直属角色数（子文件夹数）；角色行分母 = 子树 mod 数。
+        node.mod_count = row["child_char_count"] if node.node_type == "category" else row["mod_count"]
+        node.enabled_count = row["enabled_count"]
         if node.thumbnail:
             node.thumbnail = str(self._index.paths.resolve_image(node.id, json.loads(node.thumbnail)))
         return node
 
     def get_characters(self, game_id: str | None = None) -> list[Node]:
-        """按排序值和名称列出游戏节点，附带直属 Mod 及活动部署计数和实际缩略图路径。"""
+        """按排序值和名称列出游戏节点，附带子树 Mod 及活动部署计数和实际缩略图路径。"""
         gid = game_id or self.current_game_id
         rows = (
             self._index._db()
             .execute(
-                "SELECT n.*,COUNT(m.mod_id) AS mod_count,"
-                "COALESCE(SUM(d.state='active'),0) AS enabled_count "
-                "FROM nodes n LEFT JOIN mods m ON m.node_id=n.id "
-                "LEFT JOIN deployment_records d ON d.mod_id=m.mod_id "
-                "WHERE n.game_id=? GROUP BY n.id ORDER BY n.sort_order,n.name",
-                (gid,),
+                "WITH RECURSIVE subtree(root_id, node_id) AS ("
+                "  SELECT id, id FROM nodes WHERE game_id=?"
+                "  UNION ALL"
+                "  SELECT s.root_id, n.id FROM nodes n JOIN subtree s ON n.parent_id=s.node_id WHERE n.game_id=?"
+                ") "
+                "SELECT n.*,"
+                "(SELECT COUNT(*) FROM mods m JOIN subtree s ON s.node_id=m.node_id WHERE s.root_id=n.id) AS mod_count,"
+                "(SELECT COALESCE(SUM(d.state='active'),0) FROM mods m JOIN subtree s ON s.node_id=m.node_id "
+                "JOIN deployment_records d ON d.mod_id=m.mod_id WHERE s.root_id=n.id) AS enabled_count "
+                ","
+                "(SELECT COUNT(*) FROM nodes c WHERE c.parent_id=n.id AND c.node_type='character') AS child_char_count "
+                "FROM nodes n WHERE n.game_id=? ORDER BY n.sort_order,n.name",
+                (gid, gid, gid),
             )
             .fetchall()
         )
         result = []
         for row in rows:
             node = Node.from_row(row)
-            node.mod_count, node.enabled_count = row["mod_count"], row["enabled_count"]
+            node.mod_count = row["child_char_count"] if node.node_type == "category" else row["mod_count"]
+            node.enabled_count = row["enabled_count"]
             if node.thumbnail:
                 node.thumbnail = str(self._index.paths.resolve_image(node.id, json.loads(node.thumbnail)))
             result.append(node)
