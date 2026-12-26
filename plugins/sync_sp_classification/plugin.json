@@ -1,0 +1,44 @@
+{
+  "id": "sync_sp_classification",
+  "name": "白银之城角色分类同步",
+  "version": "1.0.0",
+  "apiVersion": "2.0",
+  "entry": "entry.py",
+  "author": "DeepSeek Harness",
+  "description": "手动点击「立即同步角色分类」：从 SilverWiki 分片数据拉取角色列表，在 mods 根目录补齐缺失角色节点（不建元素分类）并下载预览图（大头贴回退头像）作为缩略图；模态弹框显示进度且可取消；只增不删。",
+  "permissions": [
+    "mods:read",
+    "mods:write",
+    "network",
+    "background",
+    "storage",
+    "ui:settings",
+    "ui:menus",
+    "ui:views"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "sync_sp_classification.sync_now",
+        "title": "立即同步角色分类"
+      }
+    ],
+    "menus": {
+      "character-context": [
+        {
+          "command": "sync_sp_classification.sync_now",
+          "when": "always"
+        }
+      ]
+    },
+    "settings": [
+      {
+        "key": "dry_run",
+        "type": "bool",
+        "default": false,
+        "title": "只预览不写入",
+        "description": "开启后仅通知将要创建的内容，不创建节点、不下载预览图。"
+      }
+    ]
+  }
+}
