@@ -547,6 +547,38 @@ class ArchiveService:
             raise ValueError(f"Incomplete RAR member: {name}")
         return data
 
+    @staticmethod
+    def _rar_stream_member_cffi(rf, kind: str, name: str, out_fh) -> int:
+        """流式解压单个成员写入 out_fh，返回写入字节数。
+
+        unrar2-cffi 的整成员 read() 用收集器按 ``bytes +=`` 逐块拼接，是 O(n²)
+        内存复制（287MB 成员实测数十秒）；此处改用 C 回调逐块直写磁盘，
+        语义保持一致：CRC 由引擎校验，长度与 file_size 不符即报错。
+        暂停/取消仍遵循成员边界约定（见 _rar_extract_all）。
+        """
+        from unrar.cffi.unrarlib import RarArchive
+
+        by_name = {member.filename.replace("\\", "/"): member for member in rf.infolist()}
+        info = by_name[name.replace("\\", "/")]
+        resolved = ArchiveService._rar_resolve_member(rf, kind, info)
+        state = [0]
+
+        def collector(chunk: bytes) -> None:
+            out_fh.write(chunk)
+            state[0] += len(chunk)
+
+        with RarArchive.open_for_processing(fs.native_path(rf.filename)) as rar:
+            for header in rar.iterate_headers():
+                if header.FileNameW == resolved.filename:
+                    header.test(collector)
+                    break
+                header.skip()
+            else:
+                raise ValueError(f"RAR member not found: {name}")
+        if state[0] != resolved.file_size:
+            raise ValueError(f"Incomplete RAR member: {name}")
+        return state[0]
+
     def _rar_extract_all(
         self,
         rf,
@@ -584,8 +616,8 @@ class ArchiveService:
                                 break
                             out_fh.write(chunk)
                 else:
-                    # unrar.cffi 当前只提供整成员 read；至少在成员边界严格暂停。
-                    out_fh.write(self._rar_read_member(rf, kind, it.filename))
+                    # unrar.cffi 整成员 read 的收集器为 O(n²) 拼接；改流式回调直写。
+                    self._rar_stream_member_cffi(rf, kind, it.filename, out_fh)
             done += 1
             self._emit_progress(progress_cb, 0.05 + 0.90 * done / total)
 
