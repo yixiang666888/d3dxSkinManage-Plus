@@ -225,7 +225,15 @@ class PluginLibraryOperations:
         for node in self._manager.get_characters():
             if (node.parent_id or "") == parent_id and node.name.casefold() == args["name"].casefold():
                 if args["exist_ok"] and node.node_type == args["node_type"]:
-                    self._service._complete(request, node_id=node.id)
+                    # 复用不覆盖已有属性，但空缩略图允许按请求补写（插件同步场景）。
+                    warnings = ()
+                    if (
+                        args["thumbnail_path"]
+                        and not node.thumbnail
+                        and not self._manager.update_character_thumbnail(node.id, args["thumbnail_path"])
+                    ):
+                        warnings = (tr("复用节点，但缩略图未能保存：{name}", name=node.name),)
+                    self._service._complete(request, node_id=node.id, warnings=warnings)
                     return
                 raise ValueError(tr("目标位置已有同名分类：{name}", name=args["name"]))
         self._service.started.emit(request.operation, ())
