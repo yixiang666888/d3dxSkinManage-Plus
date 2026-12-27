@@ -314,7 +314,8 @@ class Plugin(PluginBase):
                 group["thumb"] = target
             except Exception as error:  # noqa: BLE001 - 单张头像失败不影响其余
                 self._ctx.logger.warning(f"角色 {group['base']} 头像下载失败: {error}")
-        # 皮肤缩略图：wiki 时装 displayIcon 立绘，回退 headIconBig → icon。
+        # 皮肤缩略图：wiki 时装 portraitImg 高清立绘（_cap_image 缩到 1024 档），
+        # 回退 headIconBig → headIcon → icon 方图。
         skin_urls = {}
         for character in wiki:
             cname = character.get("name")
@@ -325,7 +326,7 @@ class Plugin(PluginBase):
                 if not fname:
                     continue
                 cands = []
-                for field in ("headIconBig", "headIcon", "icon"):
+                for field in ("portraitImg", "headIconBig", "headIcon", "icon"):
                     candidate = _icon_url(fashion.get(field))
                     if candidate and candidate not in cands:
                         cands.append(candidate)
@@ -344,7 +345,7 @@ class Plugin(PluginBase):
                     done_skins += 1
                     task_context.report_progress(
                         0.5 + 0.4 * done_skins / max(1, skin_total),
-                        f"下载皮肤头像 {done_skins}/{skin_total}",
+                        f"下载皮肤缩略图 {done_skins}/{skin_total}",
                     )
                     try:
                         raw = _download_any(skin_cands)
