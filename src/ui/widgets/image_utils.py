@@ -1,4 +1,4 @@
-"""提供预览图的等比缩放、居中裁切及圆角渲染。
+"""提供预览图的等比缩放、顶部对齐裁切及圆角渲染。
 
 卡片使用填充裁切保持网格尺寸一致，详情预览使用完整适配保留全部画面。
 """
@@ -103,8 +103,9 @@ def fill_crop_rounded(
     *,
     smooth: bool = True,
 ) -> QPixmap:
-    """按比例填充目标尺寸、居中裁切并处理圆角。
+    """按比例填充目标尺寸、顶部对齐裁切并处理圆角。
 
+    纵向保留图片顶部、裁掉下方超出部分（角色立绘头部在上），横向超出仍居中。
     返回目标尺寸的图像，圆角之外透明。smooth=False 使用快速缩放，适用于高频尺寸调整。
     """
     if pixmap is None or pixmap.isNull() or width <= 0 or height <= 0:
@@ -112,9 +113,9 @@ def fill_crop_rounded(
     target = QSize(width, height)
     mode = Qt.TransformationMode.SmoothTransformation if smooth else Qt.TransformationMode.FastTransformation
     scaled = pixmap.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding, mode)
-    # 中心裁切到目标尺寸
+    # 纵向顶部对齐：保留图片顶部、裁掉下方超出部分（角色立绘头部在上）；横向超出仍居中裁切。
     x = max(0, (scaled.width() - width) // 2)
-    y = max(0, (scaled.height() - height) // 2)
+    y = 0
     cropped = scaled.copy(x, y, width, height)
     if radius <= 0:
         return cropped

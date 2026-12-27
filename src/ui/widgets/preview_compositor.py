@@ -17,12 +17,13 @@ def _blur(image: QImage, radius: float) -> QImage:
     ).copy()
 
 
-def _cover(image: QImage, width: int, height: int) -> QImage:
+def _cover(image: QImage, width: int, height: int, *, top_aligned: bool = False) -> QImage:
     # 直接将源中心区域采样到有界目标，避免先缩放极端长宽比图片造成大额分配。
-    """按居中裁剪方式将原图铺满目标尺寸，返回独立的预乘透明通道图像。"""
+    """将原图铺满目标尺寸：默认居中裁切；top_aligned=True 时纵向保留顶部、裁掉下方超出。"""
     scale = max(width / image.width(), height / image.height())
     sw, sh = width / scale, height / scale
-    source_rect = QRectF((image.width() - sw) / 2, (image.height() - sh) / 2, sw, sh)
+    sy = 0.0 if top_aligned else (image.height() - sh) / 2
+    source_rect = QRectF((image.width() - sw) / 2, sy, sw, sh)
     out = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
     out.fill(Qt.GlobalColor.transparent)
     painter = QPainter(out)
@@ -52,7 +53,7 @@ def compose_preview(image: QImage, width: int, height: int, mode: str, *, dpr: f
         clip.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
         painter.setClipPath(clip)
         if mode == "crop":
-            painter.drawImage(0, 0, _cover(source, width, height))
+            painter.drawImage(0, 0, _cover(source, width, height, top_aligned=True))
         else:
             radius = max(8.0 * dpr, min(width, height) * 0.16)
             margin = int(radius) + round(2 * dpr)
