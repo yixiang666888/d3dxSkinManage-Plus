@@ -1839,6 +1839,8 @@ class GameBananaStorePage(QWidget):
                 "gamebanana_metadata": meta.to_dict(),
                 # NSFW Mod 自动标记为「X-成人级」（仅在本地仍是默认 G 时套用）。
                 "force_age_rating": (AgeRating.X.value if getattr(profile, "is_nsfw", False) else ""),
+                # GB 正文纯文本随安装计划传递，导入时填入本地 info.description（仅本地为空时）。
+                "description": str(getattr(profile, "description_text", "") or ""),
             },
         }
         self._start_install(payload)

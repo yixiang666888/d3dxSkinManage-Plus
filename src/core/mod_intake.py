@@ -139,6 +139,8 @@ class IntakeRequest:
     age_rating: str = ""
     gamebanana_metadata: dict | None = None
     force_age_rating: str = ""
+    # GameBanana 正文纯文本；仅当本地描述为空时填入 info.description。
+    description: str = ""
     existing_hashes: frozenset[str] = frozenset()
     existing_mod_ids: frozenset[str] = frozenset()
     context: str = "external"
@@ -249,6 +251,7 @@ class ModIntakeService:
         age_rating: str = "",
         gamebanana_metadata: dict | None = None,
         force_age_rating: str = "",
+        description: str = "",
         context: str = "external",
         external_copy: bool = False,
         source_version: tuple | None = None,
@@ -308,6 +311,7 @@ class ModIntakeService:
             age_rating=age_rating,
             gamebanana_metadata=(dict(gamebanana_metadata) if gamebanana_metadata is not None else None),
             force_age_rating=force_age_rating,
+            description=description,
             existing_hashes=snapshot.existing_hashes,
             existing_mod_ids=snapshot.existing_mod_ids,
             context=context,
@@ -620,6 +624,8 @@ class ModIntakeService:
                     mod.info.url = str(gb["page_url"])
                 if not mod.info.version and gb.get("version"):
                     mod.info.version = str(gb["version"])
+            if request.description and not mod.info.description:
+                mod.info.description = request.description
             if request.force_age_rating and mod.info.age_rating == AgeRating.G:
                 try:
                     mod.info.age_rating = AgeRating(request.force_age_rating)

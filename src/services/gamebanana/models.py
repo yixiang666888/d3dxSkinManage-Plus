@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from html import unescape as _html_unescape
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Self
@@ -39,6 +41,24 @@ def _s(payload: dict, key: str, default: str = "") -> str:
     """将存在的响应字段转换为字符串，缺失字段使用默认文本。"""
     v = payload.get(key)
     return str(v) if v is not None else default
+
+
+_BR_RE = re.compile(r"(?i)<br\s*/?>")
+_BLOCK_END_RE = re.compile(r"(?i)</(p|div|li|ul|ol|tr|h[1-6]|blockquote|pre)>")
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def html_to_text(html: str) -> str:
+    """将正文 HTML 转为纯文本：块级闭合与 <br> 转换行，其余标签去除，实体反转义。"""
+    if not html:
+        return ""
+    s = _BR_RE.sub("\n", html)
+    s = _BLOCK_END_RE.sub("\n", s)
+    s = _TAG_RE.sub("", s)
+    s = _html_unescape(s).replace("\xa0", " ")
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
 
 
 def _is_nsfw(payload: dict) -> bool:
@@ -286,6 +306,11 @@ class GbModProfile(GbModRecord):
             has_updates=bool(payload.get("_bHasUpdates")),
             updates_count=_i(payload, "_nUpdatesCount"),
         )
+
+    @property
+    def description_text(self) -> str:
+        """供本地元数据使用的纯文本描述（保留段落换行，去除标签）。"""
+        return html_to_text(self.description_html)
 
 
 @dataclass

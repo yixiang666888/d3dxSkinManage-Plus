@@ -39,6 +39,8 @@ class PendingInstall:
     submitter_id: int = 0
     submitter_name: str = ""
     is_nsfw: bool = False
+    # 详情正文纯文本；安装时填入本地 info.description（仅本地为空时）。
+    description: str = ""
     # 保存详情预览 URL 列表，安装时采用首图。
     preview_images: list[str] = field(default_factory=list)
     # 下载文件的身份、版本和校验信息。
@@ -67,6 +69,7 @@ class PendingInstall:
             submitter_id=int(getattr(sub, "id", 0) or 0),
             submitter_name=str(getattr(sub, "name", "") or ""),
             is_nsfw=bool(getattr(profile, "is_nsfw", False)),
+            description=str(getattr(profile, "description_text", "") or ""),
             preview_images=previews,
             file_id=int(getattr(file, "file_id", 0) or 0),
             file_name=str(getattr(file, "file_name", "") or ""),
@@ -91,6 +94,7 @@ class PendingInstall:
             "submitter_id": self.submitter_id,
             "submitter_name": self.submitter_name,
             "is_nsfw": self.is_nsfw,
+            "description": self.description,
             "preview_images": list(self.preview_images),
             "file_id": self.file_id,
             "file_name": self.file_name,
@@ -147,6 +151,7 @@ class PendingInstall:
             submitter_id=_i("submitter_id"),
             submitter_name=_s("submitter_name"),
             is_nsfw=bool(d.get("is_nsfw")),
+            description=_s("description"),
             preview_images=[str(u) for u in previews if u],
             file_id=file_id,
             file_name=_s("file_name"),
@@ -171,7 +176,7 @@ class _RestoredAuthor:
 class RestoredProfile:
     """从安装快照恢复的详情字段。
 
-    仅提供安装流程需要的属性，不包含完整描述或文件列表。
+    仅提供安装流程需要的属性与纯文本描述，不包含完整 HTML 或文件列表。
     """
 
     def __init__(self, rec: PendingInstall) -> None:
@@ -184,6 +189,7 @@ class RestoredProfile:
         self.submitter = _RestoredAuthor(rec.submitter_id, rec.submitter_name)
         self.is_nsfw = rec.is_nsfw
         self.preview_images = list(rec.preview_images)
+        self.description_text = rec.description
 
 
 class RestoredFile:
