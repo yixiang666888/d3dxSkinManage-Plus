@@ -135,7 +135,7 @@ Click **Games → Add game** to open a draft in the right panel. Fill it in and 
 | **Game name** | Required; a name you can recognize, such as `示例游戏` (Sample Game) |
 | **English name** | Used for GameBanana matching and to generate the game's resource folder name under `data/`; use the full English name used by the community |
 | **Executable** | The game's exe path, optionally followed by launch arguments. Leaving it blank does not affect management, but disables **Launch Game** |
-| **3DMigoto** | The loader's folder; used to launch the loader and locate `d3dx_user.ini` for capturing variants |
+| **3DMigoto** | The loader's folder; used to launch the loader |
 | **Mod folder** | The deployment folder for enabled Mods. It must match `d3dx.ini`; Mods cannot be deployed if it is blank |
 
 If **English name** is blank, the resource folder name falls back to **Game name**. A different folder name is generated if the name is already taken. The application generates the internal game ID; you do not need to enter it.
@@ -161,7 +161,7 @@ The preview area lets you click, drop, or replace a single game image. Preview c
 
 Importing adds a Mod to the library; enabling publishes its contents to the deployment folder. Do not use the library itself as the deployment folder, or treat the game's installation root as a dedicated Mod folder.
 
-The application does not automatically derive the deployment folder from the loader path. Check `d3dx.ini`, then enter **Mod folder** explicitly.
+The application does not automatically derive the deployment folder from the loader path. Check `d3dx.ini`, then enter **Mod folder** explicitly. Variant capture and appearance restoration locate `d3dx_user.ini` through the loader configuration associated with the current deployment folder, without using an old saved loader launch path.
 
 The data root is normally the application's folder. If the release folder is not writable, a Windows user data folder may be used instead. Confirm the actual location before backing up; see Chapter 8.
 
@@ -199,7 +199,7 @@ Before changing a path, make sure both the old and new disks are accessible and 
 
 Migration rejects unsafe situations such as nested source and destination folders or content with the same name already at the destination. To move to another disk, use the Games page and confirm afterward that the configuration was saved and enabled states are correct.
 
-Clearing **3DMigoto** also warns that variant state tracking will be affected. The deployment path and loader path are separate fields; clearing either is not a substitute for disabling Mods.
+Clearing **3DMigoto** disables the loader launch button; variant tracking remains available in the current deployment environment. The deployment path and loader launch path are separate fields; clearing either is not a substitute for disabling Mods.
 
 ### 2.6 Deleting a game deletes its data
 
@@ -544,6 +544,8 @@ For Mods imported by older versions, deployment fills in missing original config
 
 ### 4.4 Enabling, parking, and disabling
 
+Deployment uses the currently configured **Mod folder**. If you change it without migrating files, active and parked copies at the previous location remain there. Enabling Mods and applying presets prepare the required copies in the current folder.
+
 Enabling first checks the source container, metadata, deployment location, and operations in progress. It then prepares resources, applies the effective INI content and configuration, and publishes the finished copy to the deployment folder.
 
 Temporary preparation folders may start with `DISABLED_` and include `.partial`. They are not exposed to the loader as normal enabled copies before completion. After a failure, cancellation, or unexpected application exit, recovery may still need to process these folders.
@@ -645,6 +647,12 @@ Names must be unique within the same Mod and contain no more than 40 characters.
 If the configuration is reported as incomplete, return to the game, save it, and read it again. Choose **Fill with defaults and save** only when you intend to do so. This fills any unread values with defaults, which may not exactly match the appearance currently shown in the game.
 
 **No variants can be saved** usually means that no appearance variables suitable for saving were found. The Mod can still be enabled and disabled normally.
+
+Drive letters or spaces in an author's namespace do not require manual editing. Legacy names beginning with DISABLED receive a usable deployment folder name, while their library names stay the same. Backup INIs excluded by the loader are kept but left out of appearance analysis; explicitly included files still follow the loader's rules.
+
+Appearance restoration, variant capture, and monitoring all use the current **Mod folder**. The app checks loader include configurations above the deployment folder and uses the corresponding user configuration file. An old saved loader launch path is not used for these operations, even if it still exists.
+
+If the current deployment folder has no identifiable runtime environment, or appearance settings cannot currently be identified, the Mod still enables using its existing files, with a notice that appearance preferences were not restored. Saved preferences and variant selections are kept and cannot be overwritten by data from the wrong location or an incomplete capture. Independent test folders can also deploy Mods. After confirming the loading configuration for the current deployment folder, enable the Mod again or apply a saved variant. An INI inventory change during enabling triggers at most one fresh read and retry; continuing changes or concurrent preset edits are not overwritten.
 
 ### 4.10 Switching, updating, copying, and deleting variants
 
@@ -1273,7 +1281,11 @@ To move the entire manager, first back up as described above and exit the app, t
 - Availability of fonts you installed, language packs, and plugins.
 - Whether the games' resource drives are connected.
 
-Some paths managed by the app can be stored relative to the data root. Paths to external games, loaders, and media may still need to be entered again.
+Games, loaders, deployment folders, and related records inside the application data directory move with the complete folder. Launch arguments are preserved. Recognizable internal absolute paths in older configurations are upgraded automatically. If an old loader location is unavailable, the app checks which loader includes the current deployment folder or whether a unique internal layout matches, then updates the related paths. It does not select another loader when the location is ambiguous.
+
+If the loader is not moved with the manager, first change **Mod folder** to the actual deployment location on the new device. Deployment, appearance restoration, and variant monitoring use the runtime configuration associated with that folder, regardless of whether the old loader launch path still exists. Update **3DMigoto** separately if you want the app to launch the loader.
+
+After relocation, INI links are rebound to the current library, so the old library is not modified even if the old copy still exists. Games, loaders, and media outside the application directory remain independent locations; select their new paths if those locations change on the new device.
 
 When changing the deployment location, prefer the migration confirmation provided on the **Games** page. Do not reimport an incomplete deployment folder as a new mod library, especially after discarding identity markers and while still using the old index.
 
