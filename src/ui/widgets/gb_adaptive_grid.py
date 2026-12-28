@@ -52,8 +52,9 @@ class GbAdaptiveGrid(QWidget):
     IMG_BATCH_SIZE = 4
     IMAGE_PRELOAD_VIEWPORTS = 1
     # 列数变化时，可见卡片以指数缓动移动到新位置；连续调整宽度时更新同一组目标。
+    # 每帧走 60% 剩余距离：拖动中数帧内即贴近新格位，既实时跟随又不生硬跳位。
     REFLOW_FPS_MS = 16
-    REFLOW_ALPHA = 0.30  # 每帧向目标位置移动的比例。
+    REFLOW_ALPHA = 0.60  # 每帧向目标位置移动的比例。
     REFLOW_SNAP_PX = 1  # 距目标 ≤ 此像素即吸附收尾
 
     def __init__(self, parent=None) -> None:
@@ -185,12 +186,17 @@ class GbAdaptiveGrid(QWidget):
         return w if w > 0 else self.width()
 
     def _columns_for(self, width: int) -> int:
-        """扣除边距后按卡片尺寸与间距计算列数，结果至少为一列。"""
-        usable = width - self.MARGIN * 2
+        """按卡片尺寸与间距计算列数，结果至少为一列。
+
+        卡片定位为 ``x = MARGIN + col * (card_w + SPACING)``，n 列的最右边缘为
+        ``n * (card_w + SPACING)``，故可放列数为 ``width // (card_w + SPACING)``。
+        不再为右缘额外预留 MARGIN：预留会让宽度余数小于 MARGIN 时丢掉一整列，
+        右侧留出近一张卡宽的空白（与总览网格的旧公式同类问题）。
+        """
         step = self._card_w + self.SPACING
         if step <= 0:
             return 1
-        return max(1, (usable + self.SPACING) // step)
+        return max(1, width // step)
 
     def _relayout(self) -> None:
         """根据视口宽度和全部记录数量计算列数及内容高度。

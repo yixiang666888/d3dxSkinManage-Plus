@@ -3892,10 +3892,7 @@ class OverviewPage(QWidget):
         # 计算虚拟滚动布局参数。
         scaled_w = int(CharacterCard.CARD_WIDTH * self._card_scale / 100)
         scaled_h = int(CharacterCard.CARD_HEIGHT * self._card_scale / 100)
-        avail_w = (
-            self._main_splitter.widget(0).width() if self._main_splitter.widget(0).width() > 100 else self.width() - 48
-        )
-        cols = max(1, (avail_w - 48) // (scaled_w + 12))
+        cols = self._grid_cols(scaled_w)
 
         self._vs_card_w = scaled_w
         self._vs_card_h = scaled_h
@@ -4442,7 +4439,8 @@ class OverviewPage(QWidget):
         """预创建并预热首屏所需的有限 Mod 卡片，放入复用池以减少进入目录时的构造工作。"""
         width = int(CharacterCard.CARD_WIDTH * self._card_scale / 100)
         height = int(CharacterCard.CARD_HEIGHT * self._card_scale / 100)
-        cols = max(1, (viewport_size.width() - 48) // (width + 12))
+        # 与 _grid_cols 一致：n 列需 6 + n*width + (n-1)*12 <= 视口宽度。
+        cols = max(1, (viewport_size.width() + 6) // (width + 12))
         rows = max(1, (viewport_size.height() + height + 11) // (height + 12)) + 1
         desired = min(self._VS_INITIAL_MAX_BINDINGS, cols * rows)
         existing = self._vs_card_pool.count(ModCard) + sum(
@@ -5639,7 +5637,7 @@ class OverviewPage(QWidget):
 
     def _on_main_splitter_moved(self, pos: int, index: int) -> None:
         """拖动分割线后重新排列卡片并保存预览栏宽度。"""
-        self._resize_timer.start()
+        self._schedule_resize_refresh()
         sizes = self._main_splitter.sizes()
         if len(sizes) >= 2 and sizes[1] > 100:  # >100 视作真实宽度（排除拖拽折叠到 ~0 的情形）
             from src.core.config import Config as _Cfg
@@ -6896,10 +6894,7 @@ class OverviewPage(QWidget):
             return
         scaled_w = int(CharacterCard.CARD_WIDTH * self._card_scale / 100)
         scaled_h = int(CharacterCard.CARD_HEIGHT * self._card_scale / 100)
-        avail_w = (
-            self._main_splitter.widget(0).width() if self._main_splitter.widget(0).width() > 100 else self.width() - 48
-        )
-        cols = max(1, (avail_w - 48) // (scaled_w + 12))
+        cols = self._grid_cols(scaled_w)
 
         # 更新虚拟滚动布局参数
         self._vs_card_w = scaled_w
@@ -7077,15 +7072,25 @@ class OverviewPage(QWidget):
         if reply == QMessageBox.StandardButton.Yes:
             self.batch_disable_requested.emit(mod_ids)
 
+    def _schedule_resize_refresh(self) -> None:
+        """以节流而非防抖安排布局刷新：拖动中每 50ms 重排一次，松手后仍补一次。
+
+        旧实现每次 resize 都 `start()` 重置计时，拖动中永不触发、松手才换行。
+        改为仅在定时器未运行时启动，列数未跨阈值时 `_vs_relayout` 会早退，
+        跨阈值时已有卡片经 `animate_move` 平滑滑向新格位，不会反复抖动。
+        """
+        if not self._resize_timer.isActive():
+            self._resize_timer.start()
+
     def resizeEvent(self, event):
-        """非加载状态下调整列表列宽，卡片模式则合并安排延后的布局刷新。"""
+        """非加载状态下调整列表列宽，卡片模式则节流安排布局刷新。"""
         super().resizeEvent(event)
         if self._mods_loading:
             return
         if self._view_mode == "list" and not self._overview_header_dragging:
             self._apply_overview_column_widths(force_ratio=not self._overview_user_resized)
         if (self._characters or self._current_mods) and self._view_mode == "grid":
-            self._resize_timer.start()
+            self._schedule_resize_refresh()
 
     def _deferred_refresh(self) -> None:
         """窗口/分割线大小变化时的延迟刷新 — 利用虚拟滚动重排"""
@@ -7101,15 +7106,36 @@ class OverviewPage(QWidget):
             # 状态控件可能改变分隔布局，已有记录仍有效，不重建表格。
             self._apply_overview_column_widths(force_ratio=not self._overview_user_resized)
 
+    def _grid_cols(self, card_w: int) -> int:
+        """按滚动视口的实际宽度计算每行卡片数。
+
+        卡片定位为 ``x = 6 + col * (card_w + 12)``，n 列需要
+        ``6 + n*card_w + (n-1)*12 <= 视口宽度``，即
+        ``n <= (视口宽度 + 6) // (card_w + 12)``。
+        优先取视口宽度（已扣除垂直滚动条），未布局时退回分栏左侧宽度，
+        后续窗口 resize 会以视口宽度重新计算。
+        """
+        avail = 0
+        try:
+            avail = int(self._scroll_area.viewport().width())
+        except Exception:
+            avail = 0
+        if avail <= 100:
+            try:
+                pane = self._main_splitter.widget(0)
+                if pane is not None and pane.width() > 100:
+                    avail = pane.width()
+            except Exception:
+                pass
+        if avail <= 100:
+            avail = max(0, self.width() - 48)
+        return max(1, (avail + 6) // (card_w + 12))
+
     def _vs_relayout(self) -> None:
         """窗口/分割线变化后重排活动卡片，回收新窗口外的旧绑定。"""
         if self._mods_loading:
             return
-        scaled_w = self._vs_card_w
-        avail_w = (
-            self._main_splitter.widget(0).width() if self._main_splitter.widget(0).width() > 100 else self.width() - 48
-        )
-        new_cols = max(1, (avail_w - 48) // (scaled_w + 12))
+        new_cols = self._grid_cols(self._vs_card_w)
         if new_cols == self._vs_cols:
             self._vs_update_visible()  # 高度增长也需要补齐新增可见行。
             return
