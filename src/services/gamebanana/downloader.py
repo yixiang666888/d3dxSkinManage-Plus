@@ -597,10 +597,14 @@ class GbDownloadManager(QObject):
             file_id = entry["file_id"]
             if file_id in self._tasks:
                 continue
+            # "name" 是 GameBanana 的 Mod 名称；"file_name"（新记录）才是
+            # 下载文件名。旧记录只有 "name" 且其中保存的是文件名，
+            # 缺少 "file_name" 时用它回退，避免把 Mod 名当作文件名。
+            file_name = entry.get("file_name")
             profile = _HistoryProfile(mod_id=entry["mod_id"], name=entry["name"])
             file = _HistoryFile(
                 file_id=file_id,
-                file_name=entry["name"],
+                file_name=file_name if isinstance(file_name, str) and file_name.strip() else entry["name"],
                 md5_checksum=entry["md5"],
                 download_url=entry["download_url"],
             )
@@ -637,6 +641,9 @@ class GbDownloadManager(QObject):
                 return False
             if key != "md5" and not value.strip():
                 return False
+        # "file_name" 为可选字段（旧记录以 "name" 保存文件名）；出现时必须为字符串。
+        if "file_name" in entry and not isinstance(entry["file_name"], str):
+            return False
         return True
 
     def _read_queue_items(self) -> list[dict]:
@@ -995,7 +1002,10 @@ class GbDownloadManager(QObject):
             "mod_id": getattr(profile, "mod_id", 0),
             "file_id": file_id,
             "md5": (file.md5_checksum or "").lower(),
-            "name": file.file_name,
+            # "name" 保存 GameBanana 获取到的 Mod 名称，缺失时回退到下载文件名；
+            # 下载文件名单独存入 "file_name"，恢复时不再用 Mod 名冒充文件名。
+            "name": str(getattr(profile, "name", "") or "") or file.file_name,
+            "file_name": file.file_name,
             "path": str(path),
             "download_url": getattr(file, "download_url", ""),
             "game_id": game_id,

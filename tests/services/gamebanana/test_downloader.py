@@ -112,11 +112,15 @@ def test_queue_persisted_to_json(manager, tmp_path):
         "file_id",
         "md5",
         "name",
+        "file_name",
         "path",
         "download_url",
         "game_id",
         "ts",
     }
+    # "name" 保存 GB 的 Mod 名称（profile.name="x"），文件名单独保存。
+    assert data["items"][0]["name"] == "x"
+    assert data["items"][0]["file_name"] == "mod.zip"
     assert data["items"][0]["game_id"] == "game_a"
 
 
@@ -233,6 +237,24 @@ def test_valid_history_is_restored(tmp_path):
         assert tasks[10].file.file_name == "mod.zip"
         # md5 可以为空串（nomd5 下载），不算缺字段
         assert tasks[11].file.md5_checksum == ""
+    finally:
+        m.shutdown()
+
+
+def test_history_restores_mod_name_and_file_name_separately(tmp_path):
+    """新记录恢复时 Mod 名称与下载文件名各自保留，不互相冒充。"""
+    _write_queue(
+        tmp_path,
+        {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "items": [_entry(name="GB Mod Title", file_name="download-file.zip")],
+        },
+    )
+    m = GbDownloadManager(base_dir=tmp_path)
+    try:
+        task = m.active()[0]
+        assert task.profile.name == "GB Mod Title"
+        assert task.file.file_name == "download-file.zip"
     finally:
         m.shutdown()
 

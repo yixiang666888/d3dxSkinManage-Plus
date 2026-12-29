@@ -139,8 +139,10 @@ def handoff(qtbot, qapp, temp_data_dir, fake_gb_client, fake_image_loader):
 
 
 @pytest.mark.parametrize("install_path", ["async", "synchronous", "restored"])
-def test_store_install_uses_original_filename_for_persisted_mod_and_container(handoff, qtbot, install_path):
-    """即时、独立与重启恢复的安装均使用原始文件名，并保持归档内容和来源证据。"""
+def test_store_install_uses_gb_name_for_persisted_mod_and_filename_for_container(
+    handoff, qtbot, install_path
+):
+    """即时、独立与重启恢复的安装均用 GB 的 Mod 名称保存，容器仍由文件名决定。"""
     case = handoff
     original = case.archive.read_bytes()
     if install_path == "restored":
@@ -162,14 +164,15 @@ def test_store_install_uses_original_filename_for_persisted_mod_and_container(ha
     mods = case.manager.get_mods()
     assert len(mods) == 1
     mod = mods[0]
-    assert mod.name == "skin"
+    # 保存的 Mod 名称是 GB 获取到的名称，不是下载文件名 "skin.zip" 的基名。
+    assert mod.name == "Character skin"
     assert mod.folder_name == "skin"
     body = Path(mod.path)
     assert body.parent.name == "skin"
     assert body.name == "skin.zip"
     assert body.read_bytes() == original
-    assert read_sidecar(body)["name"] == "skin"
-    assert case.manager.get_mod(mod.mod_id).name == "skin"
+    assert read_sidecar(body)["name"] == "Character skin"
+    assert case.manager.get_mod(mod.mod_id).name == "Character skin"
     metadata = mod.info.custom_data["gamebanana"]
     assert metadata["mod_id"] == 123
     assert metadata["file_id"] == 11
@@ -178,8 +181,8 @@ def test_store_install_uses_original_filename_for_persisted_mod_and_container(ha
     assert mod.info.version == "v1"
 
 
-def test_shared_download_keeps_envelope_name_above_original_filename(handoff, qtbot):
-    """缓存文件名仅提供容器默认名，异步安装仍采用分享包的正式显示名称。"""
+def test_gb_install_prefers_gb_name_over_envelope_and_filename(handoff, qtbot):
+    """GB 安装用 GB 的 Mod 名称保存，分享包名称与下载文件名都不覆盖它。"""
     case = handoff
     manifest = {"kind": MANIFEST_KIND, "schema": 2, "name": "Formal package", "info": {}, "previews": []}
     with zipfile.ZipFile(case.archive, "a") as archive:
@@ -197,8 +200,8 @@ def test_shared_download_keeps_envelope_name_above_original_filename(handoff, qt
     mods = case.manager.get_mods()
     assert len(mods) == 1
     mod = mods[0]
-    assert mod.name == "Formal package"
-    assert read_sidecar(mod.path)["name"] == "Formal package"
+    assert mod.name == "Character skin"
+    assert read_sidecar(mod.path)["name"] == "Character skin"
     assert mod.folder_name == "skin"
     assert Path(mod.path).parent.name == "skin"
     assert mod.info.custom_data["gamebanana"]["file_md5"] == hashlib.md5(original).hexdigest()

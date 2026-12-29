@@ -1827,13 +1827,17 @@ class GameBananaStorePage(QWidget):
         payload = {
             "archive_path": str(archive_path),
             "node_id": target_id,
-            "display_name": "",
-            # 任务明细使用可读名称代替包含 MD5 和文件编号的缓存文件名，
-            # 但不能写入 display_name，以免覆盖 Mod 的正式名称。
+            # 入库名称使用 GameBanana 的 Mod 名称（profile.name），
+            # 不用下载文件名；display_name 为空时会回退到 source_name
+            # 的容器名，即下载文件名的基名。display_label 供任务明细
+            # 使用可读名称，代替包含 MD5 和文件编号的缓存文件名。
+            "display_name": profile.name or "",
             "display_label": profile.name or "",
             "profile": profile,
             # 宿主工作线程与同步导入共用 plan_request 参数，保持安装行为一致。
             "plan": {
+                # 容器/文件夹名仍由下载文件名决定，仅作为 display_name
+                # 缺失时的回退；正式名称以 display_name 为准。
                 "source_name": file.file_name,
                 "auto_preview": not gb_has_preview,
                 "gamebanana_metadata": meta.to_dict(),

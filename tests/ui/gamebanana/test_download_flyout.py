@@ -111,6 +111,53 @@ def test_retry_first_calls_manager_when_failed(qtbot, tmp_path, monkeypatch):
         mgr.shutdown()
 
 
+def test_download_row_shows_gb_mod_name_not_file_name(qtbot, tmp_path):
+    """下载行显示 GB 的 Mod 名称；复制文件名仍取下载文件名。"""
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QApplication
+
+    from src.services.gamebanana.downloader import GbDownloadTask
+    from src.services.gamebanana.models import GbAuthor, GbModel, GbModFile, GbModProfile
+    from src.ui.widgets.gb_download_flyout import _DownloadRow
+
+    mgr = GbDownloadManager(base_dir=tmp_path)
+    try:
+        profile = GbModProfile(
+            mod_id=1,
+            model=GbModel.MOD,
+            name="GB Mod Title",
+            submitter=GbAuthor(id=1, name="A", avatar_url="", profile_url=""),
+            thumbnail_url="",
+            page_url="",
+            view_count=0,
+            like_count=0,
+            download_count=0,
+            comment_count=0,
+            is_nsfw=False,
+            date_updated_ts=0,
+        )
+        file = GbModFile(
+            file_id=1,
+            file_name="download-file.zip",
+            description="",
+            download_url="https://x",
+            size_bytes=1,
+            date_added_ts=0,
+            md5_checksum="m",
+            av_result="",
+            version="",
+        )
+        task = GbDownloadTask(profile, file, Path(tmp_path / "download-file.zip"), game_id="game_a")
+        row = _DownloadRow(mgr, task)
+        qtbot.addWidget(row)
+        assert row.name_label.text() == "GB Mod Title"
+        row._on_copy_name()
+        assert QApplication.clipboard().text() == "download-file.zip"
+    finally:
+        mgr.shutdown()
+
+
 def test_progress_after_refresh_does_not_raise(qtbot, tmp_path):
     """队列刷新销毁下载行后，迟到的进度信号不得访问已删除控件。
 

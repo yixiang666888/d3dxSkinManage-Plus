@@ -111,9 +111,11 @@ class _DownloadRow(QFrame):
         top.setSpacing(8)
         outer.addLayout(top)
 
-        # 长文件名按布局分配的宽度换行，高度随内容增长。
-        # 最小宽度设为零并忽略宽度提示，避免文件名挤出操作按钮。
-        self.name_label = QLabel(task.file.file_name or "")
+        # 显示 GameBanana 的 Mod 名称，缺失时回退到下载文件名；
+        # 复制文件名等文件级操作仍使用 task.file.file_name。
+        # 长名称按布局分配的宽度换行，高度随内容增长。
+        # 最小宽度设为零并忽略宽度提示，避免名称挤出操作按钮。
+        self.name_label = QLabel(self._display_name())
         self.name_label.setStyleSheet("font-weight:600;")
         self.name_label.setWordWrap(True)
         self.name_label.setMinimumWidth(0)
@@ -121,8 +123,8 @@ class _DownloadRow(QFrame):
             QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Minimum,
         )
-        # 悬停时显示完整文件名。
-        self.name_label.setToolTip(task.file.file_name or "")
+        # 悬停时显示完整 Mod 名称。
+        self.name_label.setToolTip(self._display_name())
         # TextInteractionFlags 让用户可以选择/复制文件名文本
         self.name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         # 禁用文件名标签的默认文本菜单，让右键事件交给下载行统一处理。
@@ -171,8 +173,14 @@ class _DownloadRow(QFrame):
         # 按当前状态初始化按钮，包括恢复的已完成记录。
         self._sync_with_state()
 
+    def _display_name(self) -> str:
+        """优先返回 GameBanana 的 Mod 名称，缺失时回退到下载文件名。"""
+        return str(getattr(self._task.profile, "name", "") or "") or str(
+            getattr(self._task.file, "file_name", "") or ""
+        )
+
     def resizeEvent(self, event):
-        """根据可用宽度计算文件名换行后的行高。
+        """根据可用宽度计算名称换行后的行高。
 
         水平布局不会自动按 heightForWidth 调整标签高度，因此需显式更新最小高度，
         避免多行文本被裁切。
@@ -181,14 +189,14 @@ class _DownloadRow(QFrame):
         self._adjust_name_label_height()
 
     def _adjust_name_label_height(self) -> None:
-        """按文件名标签的当前宽度计算换行高度，并更新最小高度。"""
+        """按名称标签的当前宽度计算换行高度，并更新最小高度。"""
         try:
             avail = self.name_label.width()
         except RuntimeError:
             return
         if avail <= 0:
             return
-        text = self._task.file.file_name or ""
+        text = self._display_name()
         if not text:
             return
         fm = QFontMetrics(self.name_label.font())

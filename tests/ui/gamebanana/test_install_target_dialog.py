@@ -96,6 +96,9 @@ def test_install_planning_consumes_target_then_releases_picker(qapp, temp_data_d
             _flush(qapp)
 
         assert [payload["node_id"] for payload in payloads] == ["c1"] * 4
+        # 安装名称取 GB 的 Mod 名称，而不是下载文件名；文件名只留给容器默认名。
+        assert {payload["display_name"] for payload in payloads} == {"Example"}
+        assert {payload["plan"]["source_name"] for payload in payloads} == {"Example.zip"}
         assert not host.findChildren(GbInstallTargetDialog)
         assert all(not shiboken6.isValid(dialog) for dialog in dialogs)
     finally:
