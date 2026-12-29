@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui import anim
+from src.ui.outside_click import OutsideClickWatcher
 from src.utils.i18n import t as tr
 from src.utils.qt_timers import call_later
 
@@ -29,6 +30,7 @@ class GbLightBox(QDialog):
     def __init__(self, *, image_loader, parent=None) -> None:
         """绑定图片加载器，创建无边框模态预览窗口及加载指示器。"""
         super().__init__(parent)
+        self._outside_watcher: OutsideClickWatcher | None = None
         self.setWindowTitle(tr("图片预览"))
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setWindowFlag(Qt.WindowType.Dialog)
@@ -45,6 +47,30 @@ class GbLightBox(QDialog):
         layout.addWidget(self.progress, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.image_label, 1)
         layout.addStretch(1)
+
+    def showEvent(self, event):
+        """显示时装载窗口外点击监听；下一次事件循环再装载以确保窗口句柄就绪。"""
+        super().showEvent(event)
+        call_later(0, self, self._start_outside_click_watch)
+
+    def hideEvent(self, event):
+        """隐藏时卸载窗口外点击监听器，避免继续监听全局鼠标。"""
+        self._stop_outside_click_watch()
+        super().hideEvent(event)
+
+    def _start_outside_click_watch(self) -> None:
+        """创建并装载窗口外点击监听器；已装载或装载失败时保持原有行为。"""
+        if not self.isVisible():
+            return
+        if self._outside_watcher is None:
+            self._outside_watcher = OutsideClickWatcher(self)
+        self._outside_watcher.start()
+
+    def _stop_outside_click_watch(self) -> None:
+        """卸载窗口外点击监听器。"""
+        if self._outside_watcher is not None:
+            self._outside_watcher.stop()
+            self._outside_watcher = None
 
     def show_for_url(self, url: str) -> None:
         """将图片地址升级到大图规格，以主屏幕九成尺寸请求图片并全屏显示淡入预览。"""
@@ -68,11 +94,3 @@ class GbLightBox(QDialog):
             self.close()
             return
         super().keyPressEvent(event)
-
-    def mousePressEvent(self, event) -> None:
-        """点击图片标签之外的区域时关闭预览，并继续默认鼠标事件处理。"""
-        pos = event.position().toPoint()
-        target = self.childAt(pos)
-        if target is not self.image_label:
-            self.close()
-        super().mousePressEvent(event)

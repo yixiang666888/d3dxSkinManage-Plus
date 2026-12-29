@@ -9,6 +9,7 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QMouseEvent,
     QPainter,
     QPixmap,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui import icons, theme
+from src.ui.outside_click import OutsideClickWatcher
 from src.ui.widgets.image_utils import (
     fit_contain_rounded,
     load_pixmap_file,
@@ -94,16 +96,16 @@ def clipboard_image_path() -> str:
 
 
 class _ZoomableImageWidget(QWidget):
-    """支持鼠标滚轮缩放和左键拖拽平移的图片控件"""
+    """支持鼠标滚轮缩放（光标锚点）和左键拖拽平移的图片控件"""
 
     def __init__(self, pixmap: QPixmap, parent=None):
-        """保存原始位图并初始化缩放及拖动偏移，启用鼠标跟踪和键盘焦点。"""
+        """保存原始位图并初始化缩放比例、平移偏移与拖动状态，启用鼠标跟踪和键盘焦点。"""
         super().__init__(parent)
         self._pixmap = pixmap
         self._scale = 1.0
         self._min_scale = 0.1
         self._max_scale = 10.0
-        self._offset = QPointF(0, 0)  # 平移偏移量（逻辑坐标）
+        self._offset = QPointF(0, 0)  # 平移偏移量（逻辑坐标）：滚轮锚点缩放与拖拽共同修改
         self._dragging = False
         self._drag_start = QPointF()
         self._drag_offset_start = QPointF()
@@ -120,18 +122,18 @@ class _ZoomableImageWidget(QWidget):
         sx = ww / pw if pw > 0 else 1.0
         sy = wh / ph if ph > 0 else 1.0
         self._scale = min(sx, sy, 1.0)  # 不超过原始尺寸
-        self._offset = QPointF(0, 0)
+        self._offset = QPointF(0, 0)  # 复位为居中
         self.update()
 
     def paintEvent(self, event):
-        """在黑色底色上按缩放比例及平移偏移绘制居中的原始图片。"""
+        """在黑色底色上按缩放比例与锚点偏移绘制原始图片。"""
         if self._pixmap.isNull():
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
 
-        # 计算居中偏移量
+        # 计算居中位置，再叠加滚轮锚点偏移
         pw = self._pixmap.width() * self._scale
         ph = self._pixmap.height() * self._scale
         cx = (self.width() - pw) / 2 + self._offset.x()
@@ -143,7 +145,7 @@ class _ZoomableImageWidget(QWidget):
         painter.end()
 
     def wheelEvent(self, event: QWheelEvent):
-        """鼠标滚轮缩放 — 以光标位置为缩放中心"""
+        """鼠标滚轮缩放 — 以光标位置为缩放锚点，光标下的图片点保持不动"""
         old_scale = self._scale
         delta = event.angleDelta().y()
         factor = 1.15 if delta > 0 else (1.0 / 1.15)
@@ -151,15 +153,12 @@ class _ZoomableImageWidget(QWidget):
         if new_scale == old_scale:
             return
 
-        # 以鼠标光标位置为缩放中心
+        # 以鼠标光标位置为缩放中心：调整偏移，使光标下的图片点缩放前后位置不变
         mouse_pos = event.position()
-        # 当前图片中心在widget中的位置
         img_center_x = self.width() / 2 + self._offset.x()
         img_center_y = self.height() / 2 + self._offset.y()
-        # 鼠标相对图片中心的偏移
         dx = mouse_pos.x() - img_center_x
         dy = mouse_pos.y() - img_center_y
-        # 缩放后调整偏移
         ratio = new_scale / old_scale
         self._offset = QPointF(
             self._offset.x() - dx * (ratio - 1),
@@ -210,14 +209,23 @@ class _ZoomableImageWidget(QWidget):
 
 
 class ImageViewerDialog(QDialog):
-    """预览图放大查看窗口 — 支持鼠标滚轮缩放和左键拖拽平移"""
+    """预览图放大查看窗口 — 支持鼠标滚轮缩放（光标锚点）、左键拖拽平移，多图时可切换"""
 
-    def __init__(self, image_path: str, parent=None):
-        """读取图片并按屏幕范围恢复查看窗口尺寸，布局就绪后适配图像，读取失败时显示提示。"""
+    _NAV_BUTTON_SIZE = 48
+
+    def __init__(self, image_path: str, parent=None, *, image_paths: list[str] | None = None, initial_index: int = 0):
+        """按图片列表初始化查看窗口：单图时只有一张，多图时显示左右切换箭头。"""
         super().__init__(parent)
-        self.setWindowTitle(Path(image_path).name)
+        self._outside_watcher: OutsideClickWatcher | None = None
+        self._image_paths = [str(p) for p in (image_paths if image_paths else [image_path])]
+        if not self._image_paths:
+            self._image_paths = [str(image_path)]
+        self._current_index = max(0, min(initial_index, len(self._image_paths) - 1))
+        self._prev_btn: QPushButton | None = None
+        self._next_btn: QPushButton | None = None
+        self._counter_label: QLabel | None = None
+        self.setWindowTitle(Path(self._image_paths[self._current_index]).name)
         self.setMinimumSize(400, 300)
-        pixmap = load_pixmap_file(image_path)
 
         # 优先沿用已保存的窗口尺寸并限制在当前屏幕内，否则按屏幕可用区域设置默认尺寸。
         # 关闭或隐藏时保存尺寸到 ui.image_viewer，图片本身的大小不决定窗口大小。
@@ -242,11 +250,26 @@ class ImageViewerDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self._layout = layout
+        self._image_widget = None
+        self._create_nav_buttons()
+        self._load_current()
 
+    def _load_current(self) -> None:
+        """加载当前索引的图片并刷新箭头与计数；读取失败时显示提示。"""
+        path = self._image_paths[self._current_index]
+        self.setWindowTitle(Path(path).name)
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._image_widget = None
+        pixmap = load_pixmap_file(path)
         if not pixmap.isNull():
             self._image_widget = _ZoomableImageWidget(pixmap)
             self._image_widget.setCursor(Qt.CursorShape.OpenHandCursor)
-            layout.addWidget(self._image_widget)
+            self._layout.addWidget(self._image_widget)
             # 延迟一帧做 fit_to_window 以获取正确的 widget 尺寸
             call_later(0, self._image_widget, self._image_widget.fit_to_window)
         else:
@@ -255,7 +278,103 @@ class ImageViewerDialog(QDialog):
             label.setStyleSheet(
                 f"color: {theme.color('text.tertiary')}; font-size: 16px; background-color: {theme.color('bg.base')};"
             )
-            layout.addWidget(label)
+            self._layout.addWidget(label)
+        self._update_nav()
+
+    def _create_nav_buttons(self) -> None:
+        """创建左右切换箭头与计数徽标，置于窗口上层；单图时隐藏。"""
+        style = (
+            "QPushButton { background: rgba(20, 20, 20, 170); color: #ffffff; "
+            f"border: 1px solid rgba(255, 255, 255, 80); border-radius: {self._NAV_BUTTON_SIZE // 2}px; }}"
+            "QPushButton:hover { background: rgba(60, 60, 60, 190); }"
+            "QPushButton:disabled { background: rgba(20, 20, 20, 110); color: rgba(255, 255, 255, 120); }"
+        )
+        self._prev_btn = QPushButton(self)
+        self._prev_btn.setFixedSize(self._NAV_BUTTON_SIZE, self._NAV_BUTTON_SIZE)
+        self._prev_btn.setIcon(QIcon(icons.colored_pixmap_from("actions/chevron-left", 24, "#ffffff")))
+        self._prev_btn.setIconSize(QSize(24, 24))
+        self._prev_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._prev_btn.setToolTip(tr("上一张"))
+        self._prev_btn.setAccessibleName(tr("上一张"))
+        self._prev_btn.clicked.connect(self._show_prev)
+        self._next_btn = QPushButton(self)
+        self._next_btn.setFixedSize(self._NAV_BUTTON_SIZE, self._NAV_BUTTON_SIZE)
+        self._next_btn.setIcon(QIcon(icons.colored_pixmap_from("actions/chevron-right", 24, "#ffffff")))
+        self._next_btn.setIconSize(QSize(24, 24))
+        self._next_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._next_btn.setToolTip(tr("下一张"))
+        self._next_btn.setAccessibleName(tr("下一张"))
+        self._next_btn.clicked.connect(self._show_next)
+        for btn in (self._prev_btn, self._next_btn):
+            btn.setStyleSheet(style)
+            btn.raise_()
+        self._counter_label = QLabel(self)
+        self._counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._counter_label.setStyleSheet(
+            "QLabel { background: rgba(20, 20, 20, 150); color: #ffffff; font-size: 13px; "
+            "padding: 3px 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 60); }"
+        )
+        self._counter_label.raise_()
+
+    def _update_nav(self) -> None:
+        """按当前索引刷新箭头可用状态与计数；只有一张图时隐藏导航。"""
+        multi = len(self._image_paths) > 1
+        if self._prev_btn is not None:
+            self._prev_btn.setVisible(multi)
+            self._prev_btn.setEnabled(self._current_index > 0)
+        if self._next_btn is not None:
+            self._next_btn.setVisible(multi)
+            self._next_btn.setEnabled(self._current_index < len(self._image_paths) - 1)
+        if self._counter_label is not None:
+            self._counter_label.setVisible(multi)
+            self._counter_label.setText(f"{self._current_index + 1} / {len(self._image_paths)}")
+        self._position_nav()
+        # 每次加载新图片控件后，导航控件须重新置于图片之上。
+        if self._prev_btn is not None:
+            self._prev_btn.raise_()
+        if self._next_btn is not None:
+            self._next_btn.raise_()
+        if self._counter_label is not None:
+            self._counter_label.raise_()
+
+    def _position_nav(self) -> None:
+        """把箭头放到左右边缘中部、计数放到底部中央。"""
+        if self._prev_btn is None or self._next_btn is None or self._counter_label is None:
+            return
+        size = self._NAV_BUTTON_SIZE
+        y = max(0, (self.height() - size) // 2)
+        self._prev_btn.setGeometry(12, y, size, size)
+        self._next_btn.setGeometry(self.width() - 12 - size, y, size, size)
+        self._counter_label.setGeometry(
+            max(0, (self.width() - 80) // 2), max(0, self.height() - 38), 80, 24
+        )
+
+    def resizeEvent(self, event):
+        """窗口尺寸变化时重新定位导航箭头与计数。"""
+        super().resizeEvent(event)
+        self._position_nav()
+
+    def keyPressEvent(self, event):
+        """左右方向键切换图片，其余按键交由对话框默认处理。"""
+        if event.key() == Qt.Key.Key_Left:
+            self._show_prev()
+            return
+        if event.key() == Qt.Key.Key_Right:
+            self._show_next()
+            return
+        super().keyPressEvent(event)
+
+    def _show_prev(self) -> None:
+        """切到上一张图片；已是第一张时不处理。"""
+        if self._current_index > 0:
+            self._current_index -= 1
+            self._load_current()
+
+    def _show_next(self) -> None:
+        """切到下一张图片；已是最后一张时不处理。"""
+        if self._current_index < len(self._image_paths) - 1:
+            self._current_index += 1
+            self._load_current()
 
     def _persist_size(self) -> None:
         """把当前窗口尺寸落库（下次打开沿用，见 __init__ 的尺寸策略）。"""
@@ -269,16 +388,37 @@ class ImageViewerDialog(QDialog):
         except Exception:
             pass
 
+    def showEvent(self, event):
+        """显示时装载窗口外点击监听；下一次事件循环再装载以确保窗口句柄就绪。"""
+        super().showEvent(event)
+        call_later(0, self, self._start_outside_click_watch)
+
+    def _start_outside_click_watch(self) -> None:
+        """创建并装载窗口外点击监听器；已装载或装载失败时保持原有行为。"""
+        if not self.isVisible():
+            return
+        if self._outside_watcher is None:
+            self._outside_watcher = OutsideClickWatcher(self)
+        self._outside_watcher.start()
+
     def closeEvent(self, event):
         """关闭查看窗口前保存当前尺寸，供下次打开时恢复。"""
+        self._stop_outside_click_watch()
         self._persist_size()
         super().closeEvent(event)
 
     def hideEvent(self, event):
         """隐藏时保存窗口尺寸，覆盖 Esc 或拒绝操作未触发关闭事件的情况。"""
         # Esc 或 reject 可能只触发隐藏而不经过 closeEvent，因此隐藏时也保存窗口尺寸。
+        self._stop_outside_click_watch()
         self._persist_size()
         super().hideEvent(event)
+
+    def _stop_outside_click_watch(self) -> None:
+        """卸载窗口外点击监听器，避免弹窗关闭后继续监听全局鼠标。"""
+        if self._outside_watcher is not None:
+            self._outside_watcher.stop()
+            self._outside_watcher = None
 
 
 class PreviewWidget(QWidget):
@@ -764,7 +904,12 @@ class PreviewWidget(QWidget):
             return
         path = self._images[self._current_index]
         if fs.exists(path):
-            dialog = ImageViewerDialog(path, parent=self.window())
+            dialog = ImageViewerDialog(
+                path,
+                parent=self.window(),
+                image_paths=list(self._images),
+                initial_index=self._current_index,
+            )
             dialog.exec()
 
     def _paste_from_clipboard(self) -> None:

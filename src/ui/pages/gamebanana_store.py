@@ -2183,30 +2183,63 @@ class GameBananaStorePage(QWidget):
         except Exception:
             pass
 
-    def _show_lightbox(self, url: str) -> None:
-        """优先请求高清预览并缓存到本地，成功后交给统一图片查看器打开。"""
-        # 将 preview_clicked 提供的缩略图 URL 转换为高清地址并写入磁盘缓存，
-        # 再在主线程使用 ImageViewerDialog 打开本地路径，支持滚轮缩放和拖动平移。
+    def _show_lightbox(self, url: str, index: int = 0) -> None:
+        """取回该 Mod 的全部高清预览并缓存到本地，打开后定位到点击的图片。"""
+        # preview_clicked 携带 URL 与索引；优先用当前详情的完整预览列表，
+        # 列表缺失或不含该 URL 时退回单图，避免弹窗失去切换能力。
+        urls: list[str] = []
+        try:
+            profile = getattr(self.detail_view, "_profile", None)
+            urls = [u for u in (getattr(profile, "preview_images", None) or []) if u]
+        except Exception:
+            urls = []
+        if not urls or url not in urls:
+            urls = [url]
+            index = 0
         try:
             from src.ui.widgets.gb_lightbox import _upgrade_to_1920
 
-            hi_url = _upgrade_to_1920(url)
+            hi_urls = [_upgrade_to_1920(u) for u in urls]
         except Exception:
-            hi_url = url
+            hi_urls = list(urls)
         runner = self._make_runner()
         runner.finished.connect(self._open_image_viewer)
         runner.failed.connect(lambda *_: None)
-        runner.run(lambda u=hi_url: self._fetch_gb_image_file(u))
+        runner.run(lambda: self._fetch_gb_image_files(hi_urls, urls, url))
 
-    def _open_image_viewer(self, path) -> None:
+    async def _fetch_gb_image_files(self, hi_urls: list[str], urls: list[str], clicked_url: str):
+        """依次取回全部高清预览，返回 (本地路径列表, 点击图在列表中的索引)。"""
+        paths: list[str] = []
+        initial_index = 0
+        for hi_url, orig_url in zip(hi_urls, urls):
+            try:
+                path = await self._fetch_gb_image_file(hi_url)
+            except Exception:
+                continue
+            if not path:
+                continue
+            if orig_url == clicked_url:
+                initial_index = len(paths)
+            paths.append(str(path))
+        return paths, initial_index
+
+    def _open_image_viewer(self, result) -> None:
         """主线程回调：用内置 ImageViewerDialog 打开取回的本地预览图。"""
         try:
-            local = str(path) if path else ""
-            if not local:
-                return
             from src.ui.widgets.preview import ImageViewerDialog
 
-            dlg = ImageViewerDialog(local, parent=self.window())
+            # 多图结果为 (本地路径列表, 初始索引)；旧的单路径调用保持兼容。
+            if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], (list, tuple)):
+                paths = [str(p) for p in result[0] if p]
+                initial_index = int(result[1]) if paths else 0
+                if not paths:
+                    return
+                dlg = ImageViewerDialog(paths[0], parent=self.window(), image_paths=paths, initial_index=initial_index)
+            else:
+                local = str(result) if result else ""
+                if not local:
+                    return
+                dlg = ImageViewerDialog(local, parent=self.window())
             dlg.exec()
         except Exception as exc:
             logger.warning("打开内置图片查看器失败: %s", exc)

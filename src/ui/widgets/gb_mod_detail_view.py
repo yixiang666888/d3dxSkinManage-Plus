@@ -167,7 +167,8 @@ class GbModDetailView(QFrame):
     back_requested = Signal()
     file_download_requested = Signal(GbModFile)
     file_install_requested = Signal(GbModFile)
-    preview_clicked = Signal(str)
+    # 携带点击的预览图 URL 与其在预览列表中的索引，供弹窗定位并切换全部图片。
+    preview_clicked = Signal(str, int)
 
     PREVIEW_FETCH_MAX = 1600  # 远程图片抓取上限边长（缩放上限，不是显示宽度）
 
@@ -602,7 +603,7 @@ class GbModDetailView(QFrame):
         )
         self._set_updates_tab_visible(has_updates)
         self._clear_previews()
-        for url in profile.preview_images:
+        for index, url in enumerate(profile.preview_images):
             thumb = _AspectRatioImage()
             thumb.setStyleSheet(f"background:{theme.surface_color('bg.subtle', 'placeholder')};")
             # 图片加载期间显示骨架占位，setPixmap 设置图片后自动隐藏。
@@ -612,7 +613,7 @@ class GbModDetailView(QFrame):
                 thumb,
                 size=QSize(self.PREVIEW_FETCH_MAX, self.PREVIEW_FETCH_MAX),
             )
-            thumb.mousePressEvent = lambda _e, u=url: self.preview_clicked.emit(u)
+            thumb.mousePressEvent = lambda _e, u=url, i=index: self.preview_clicked.emit(u, i)
             self.previews_layout.addWidget(thumb)
         # 末尾伸缩项使图片靠顶部排列，避免少量图片被布局拉伸到整个视口高度。
         self.previews_layout.addStretch(1)
