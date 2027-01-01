@@ -2,8 +2,11 @@
 
 纯 Qt 拿不到落在其他窗口/桌面上的鼠标事件（模态对话框还会屏蔽父窗口），
 因此弹窗打开期间装载全局钩子：鼠标按下且物理坐标落在弹窗窗口矩形外时，
-延迟关闭弹窗；点击本身不拦截（CallNextHookEx 放行），钩子在弹窗
-隐藏/关闭时立即卸载。装载失败则保持原有行为，不影响弹窗本身。
+延迟关闭弹窗，并吞掉本次按下（返回非零，不 CallNextHookEx 放行）：
+若放行，模态对话框禁用期间的按下会落到被禁用的父窗口，Windows 会以
+WM_SETCURSOR / DefWindowProc 调用 MessageBeep(MB_DEFBEEP) 播放默认提示音。
+窗口内按下仍照常放行。钩子在弹窗隐藏/关闭时立即卸载。装载失败则保持
+原有行为，不影响弹窗本身。
 """
 
 from __future__ import annotations
@@ -120,11 +123,15 @@ class OutsideClickWatcher:
         return True
 
     def _hook_proc(self, n_code: int, w_param: int, l_param: int) -> ctypes.c_ssize_t:
-        """放行全部鼠标消息，仅在窗口外按下时安排弹窗关闭。"""
+        """窗口外按下时安排关闭并吞掉该按下，其余消息放行。"""
         try:
             if n_code == _HC_ACTION and w_param in _MOUSE_DOWN_MESSAGES:
                 point = ctypes.cast(l_param, ctypes.POINTER(wintypes.POINT)).contents
-                self._handle_mouse_down((point.x, point.y))
+                if self._handle_mouse_down((point.x, point.y)):
+                    # 已安排延迟关闭：吞掉本次按下（返回非零），不把点击交给被模态
+                    # 禁用的父窗口，避免 Windows 默认提示音。后续抬起消息仍放行，
+                    # 按钮已释放，不会再触发蜂鸣。
+                    return 1
         except (AttributeError, OSError, RuntimeError, ValueError):
             pass
         return _user32().CallNextHookEx(None, n_code, w_param, l_param)
