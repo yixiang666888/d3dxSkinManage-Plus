@@ -70,6 +70,42 @@ def test_external_edit_is_preserved_and_requires_recovery(tmp_path):
     assert json.loads(op.journal_path.read_text(encoding="utf-8"))["phase"] == "recovery_required"
 
 
+def test_pre_write_conflict_must_not_undo_the_games_own_write(tmp_path):
+    from src.core.variant_operation import EnableRuntimeChanged, FileChange, VariantOperation
+
+    target = tmp_path / "custom.ini"
+    target.write_bytes(b"old")
+    change = FileChange(target, b"old", b"new", shared_runtime=True)
+    op = VariantOperation(tmp_path / "operations", "game", ["mod"], [change])
+    op.prepare()
+    target.write_bytes(b"new")
+    with pytest.raises(EnableRuntimeChanged):
+        op.apply()
+    assert target.read_bytes() == b"new"
+    assert not op.journal_path.exists()
+
+
+def test_shared_runtime_recovery_does_not_relax_manager_file_guards(tmp_path):
+    from src.core.variant_operation import FileChange, VariantOperation
+
+    runtime, manager = tmp_path / "custom.ini", tmp_path / "preferences.json"
+    changes = [FileChange(runtime, None, b"target", shared_runtime=True), FileChange(manager, None, b"manager")]
+    op = VariantOperation(tmp_path / "operations", "game", ["mod"], changes)
+    op.apply()
+    runtime.write_bytes(b"game")
+    manager.write_bytes(b"external")
+    loaded = VariantOperation.load(op.journal_path, allowed_roots=[tmp_path])
+    problems = loaded.rollback()
+    assert len(problems) == 1 and str(manager) in problems[0]
+    assert manager.read_bytes() == b"external"
+    assert op.journal_path.is_file()
+    manager.write_bytes(b"manager")
+    assert loaded.rollback() == ()
+    assert runtime.read_bytes() == b"game"
+    assert not manager.exists()
+    assert not op.journal_path.exists()
+
+
 def test_crash_between_files_is_recovered_from_durable_record(tmp_path, monkeypatch):
     from src.core import variant_operation as module
 

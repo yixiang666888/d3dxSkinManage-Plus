@@ -1,4 +1,5 @@
 import copy
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -90,6 +91,136 @@ def test_unpublished_enable_configuration_can_be_rolled_back(env):
     assert mm.preset_manager._presets_file.read_bytes() == before
     assert _user_keys(env["user_ini"])[_KEY] == "9"
     assert not mm.get_mod(mod.mod_id).is_enabled
+
+
+@pytest.mark.parametrize("refresh_at", ["before_write", "after_write", "before_commit", "repeated"])
+def test_enable_recovers_from_concurrent_game_reload(env, monkeypatch, refresh_at):
+    from src.core import variant_operation
+    from src.core.deployment_enable import EnablePreparation
+
+    mm, mod, current, variant = disabled_with_selection(env)
+    runtime = env["user_ini"]
+    staged = mm._storage.materialize_deployment(mod.path, mod.mod_id, mod.folder_name, active=False)
+    _write_user_ini(runtime, "9")
+    journal_dir = mm.variants.prefs_file().parent / "variant_operations"
+    preparation = EnablePreparation(mm, mod.mod_id, str(staged), stage_only=True)
+    write = variant_operation.atomic_write
+    refreshed = 0
+    unrelated = r"$\other\mode"
+
+    def concurrent_write(path, payload, **kwargs):
+        nonlocal refreshed
+        write(path, payload, **kwargs)
+        if refreshed and refresh_at != "repeated":
+            return
+        phase = json.loads(payload)["phase"] if path.parent == journal_dir else None
+        if (
+            (refresh_at == "before_write" and phase == "prepared")
+            or (refresh_at in {"after_write", "repeated"} and path == runtime)
+            or (refresh_at == "before_commit" and phase == "applied")
+        ):
+            refreshed += 1
+            _write_user_ini(runtime, "7")
+            with runtime.open("a", encoding="utf-8") as handle:
+                handle.write(f"{unrelated} = {refreshed}\n")
+
+    monkeypatch.setattr(variant_operation, "atomic_write", concurrent_write)
+    preparation.run()
+    result = mm.finalize_enable(
+        mod.mod_id,
+        True,
+        deploy_path=preparation.deploy_path,
+        source_receipt=preparation.source_receipt,
+        preparation=preparation,
+    )
+
+    assert result.is_enabled
+    assert mod.mod_id in current.enabled_mod_ids
+    assert mm.variants.load_prefs().state_for(mod.mod_id).selected_variant_id == variant.variant_id
+    assert refreshed == (2 if refresh_at == "repeated" else 1)
+    assert _user_keys(runtime) == {_KEY: "7" if refresh_at == "repeated" else "2", unrelated: str(refreshed)}
+    assert preparation.outcome.skipped == ((mod.mod_id,) if refresh_at == "repeated" else ())
+    assert not list(journal_dir.glob("*.json"))
+
+
+def test_enable_skips_only_appearance_when_runtime_does_not_settle(env, monkeypatch):
+    from src.core import migoto_user_ini
+    from src.core.deployment_enable import EnablePreparation
+
+    mm, mod, _current, _variant = disabled_with_selection(env)
+    staged = mm._storage.materialize_deployment(mod.path, mod.mod_id, mod.folder_name, active=False)
+    _write_user_ini(env["user_ini"], "7")
+    before = mm.variants.prefs_file().read_bytes()
+    preparation = EnablePreparation(mm, mod.mod_id, str(staged), stage_only=True)
+
+    def unstable(path):
+        raise migoto_user_ini.UserIniUnstableError(str(path))
+
+    monkeypatch.setattr(migoto_user_ini, "read_stable", unstable)
+    preparation.run()
+    assert preparation.outcome.skipped == (mod.mod_id,)
+    assert mm.variants.prefs_file().read_bytes() == before
+    assert _user_keys(env["user_ini"]) == {_KEY: "7"}
+    assert preparation.rollback() == ()
+
+
+def test_unpublished_enable_preserves_game_reload_and_restores_manager_files(env):
+    from src.core.deployment_enable import EnablePreparation
+
+    mm, mod, current, _variant = disabled_with_selection(env)
+    runtime = env["user_ini"]
+    staged = mm._storage.materialize_deployment(mod.path, mod.mod_id, mod.folder_name, active=False)
+    _write_user_ini(runtime, "9")
+    manager_files = [mm.preset_manager._presets_file, mm.variants.prefs_file()]
+    before = [path.read_bytes() for path in manager_files]
+    preparation = EnablePreparation(mm, mod.mod_id, str(staged), stage_only=True)
+    preparation.run()
+    _write_user_ini(runtime, "7")
+    external = runtime.read_bytes()
+
+    assert preparation.rollback() == ()
+    assert [path.read_bytes() for path in manager_files] == before
+    assert runtime.read_bytes() == external
+    assert mod.mod_id not in current.enabled_mod_ids
+    assert not list(manager_files[1].parent.glob("variant_operations/*.json"))
+
+
+@pytest.mark.parametrize("later_edit", ["none", "unrelated", "same_mod"])
+def test_old_enable_recovery_only_archives_superseded_writes(env, later_edit):
+    from src.core.deployment_enable import EnablePreparation
+    from src.core.variant_operation import FileChange, VariantOperation
+
+    mm, mod, _current, _variant = disabled_with_selection(env)
+    runtime = env["user_ini"]
+    staged = mm._storage.materialize_deployment(mod.path, mod.mod_id, mod.folder_name, active=False)
+    _write_user_ini(runtime, "9")
+    preparation = EnablePreparation(mm, mod.mod_id, str(staged), stage_only=True)
+    preparation.run()
+    (original,) = preparation.variants.enable_operations
+    changes = [FileChange(item.path, item.before, item.after) for item in original.changes]
+    assert preparation.rollback() == ()
+    old = VariantOperation(original.journal_path.parent, "g1", [mod.mod_id], changes)
+    old.apply()
+    _write_user_ini(runtime, "7")
+    assert old.rollback()
+    paths = [runtime, mm.preset_manager._presets_file, mm.variants.prefs_file()]
+    if later_edit != "none":
+        for path in paths[1:]:
+            data = json.loads(path.read_bytes())
+            data["later_edit"] = True
+            if later_edit == "same_mod" and path == paths[2]:
+                data["mods"][mod.mod_id]["selected_variant_id"] = "different"
+            path.write_text(json.dumps(data), encoding="utf-8")
+    before = [path.read_bytes() for path in paths]
+    problems = mm.variants.recover_pending()
+    assert [path.read_bytes() for path in paths] == before
+    if later_edit == "same_mod":
+        assert problems and old.journal_path.is_file()
+    else:
+        assert problems == ()
+        assert not old.journal_path.exists()
+        assert old.journal_path.with_suffix(".json.bak").is_file()
+        assert mm.variants.recover_pending() == ()
 
 
 @pytest.mark.parametrize("failure_point", ["references", "commit"])

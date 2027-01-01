@@ -19,6 +19,28 @@ DOCUMENT_NAMES = (
 )
 
 
+@pytest.mark.parametrize("onefile", [False, True])
+def test_help_viewer_only_ships_webview2(onefile):
+    from scripts.release import build
+
+    command = build.build_command(SimpleNamespace(onefile=onefile, console=False, nuitka_args=[]))
+    assert not any(arg.startswith("--include-qt-plugins=") and "webview" in arg for arg in command)
+    config = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--user-package-configuration-file="))
+    assert "qtwebview_webview2" in Path(config).read_text(encoding="utf-8")
+
+
+def test_webview_distribution_rejects_missing_or_heavy_backend(tmp_path):
+    from scripts.release import build
+
+    with pytest.raises(FileNotFoundError):
+        build.validate_webview(tmp_path)
+    _write_files(tmp_path, {"PySide6/qt-plugins/webview/qtwebview_webview2.dll": "native"})
+    build.validate_webview(tmp_path)
+    _write_files(tmp_path, {"qt6webenginecore.dll": "unwanted"})
+    with pytest.raises(ValueError):
+        build.validate_webview(tmp_path)
+
+
 def _write_files(directory: Path, files: dict[str, str]) -> None:
     """向隔离目录写入明确列出的文档或暂存文件。"""
     for relative, content in files.items():
@@ -67,7 +89,11 @@ def documentation_environment(tmp_path, monkeypatch):
         compiled.write_text("compiled", encoding="utf-8")
         _write_files(
             staging / "run_app.dist",
-            {"pypinyin/pinyin_dict.json": "{}", "pypinyin/phrases_dict.json": "{}"},
+            {
+                "pypinyin/pinyin_dict.json": "{}",
+                "pypinyin/phrases_dict.json": "{}",
+                "PySide6/qt-plugins/webview/qtwebview_webview2.dll": "native",
+            },
         )
         product = staging if "--onefile" in command else staging / "run_app.dist"
         _write_files(
@@ -141,6 +167,7 @@ def test_build_distributes_current_tutorials_in_product_manifest_and_zip(
             *(f"docs/{name}" for name in DOCUMENT_NAMES),
         }
         if not onefile:
+            expected_files.add("PySide6/qt-plugins/webview/qtwebview_webview2.dll")
             expected_files.update({"pypinyin/pinyin_dict.json", "pypinyin/phrases_dict.json"})
         assert set(managed.splitlines()) - {"", "[managed]"} == expected_files
         assert "docs/" not in preserve.splitlines()

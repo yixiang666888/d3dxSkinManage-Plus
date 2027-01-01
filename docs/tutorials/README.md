@@ -12,6 +12,8 @@
 
 ## 离线阅读
 
+点击左侧「帮助中心」或按默认快捷键 `F1`，即可在独立窗口中阅读使用教程和插件开发指南。快捷键可在设置中修改。缺少 WebView2 时自动改用默认浏览器。源码运行前可用 `python scripts/tutorials/build.py` 生成 `build/tutorials/` 下的阅读文件。
+
 发行程序的 `docs/` 目录包含以下四份 HTML：
 
 - `d3dxSkinManage-Plus 使用教程.html`

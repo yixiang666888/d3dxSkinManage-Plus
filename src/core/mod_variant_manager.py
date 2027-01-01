@@ -34,14 +34,16 @@ from src.core.persist_vars import (
     resolve_variant_values,
     snapshot_variables,
 )
-from src.core.variant_configuration import configuration_changes, default_values
+from src.core.variant_configuration import configuration_changes, default_values, legacy_enable_reverted
 from src.core.variant_default_cache import DefaultIniCache
 from src.core.variant_journal import RuntimePatch
 from src.core.variant_operation import (
+    EnableRuntimeChanged,
     FileChange,
     IniInventoryChanged,
     IniInventoryGuard,
     VariantOperation,
+    VariantRecoveryError,
     digest,
     read_bytes,
 )
@@ -784,10 +786,15 @@ class ModVariantManager:
             self._publish_references()
             if not preset_operation_id:
                 operation.commit()
-        except Exception:
-            if operation.journal_path.exists():
-                operation.rollback()
+        except Exception as error:
+            problems = ()
+            if operation.phase != "recovery_required" and operation.journal_path.exists():
+                problems = operation.rollback()
             self._publish_references()
+            if problems:
+                raise VariantRecoveryError(
+                    tr("配置应用失败：{error}；存在待恢复内容：{value}", error=error, value="；".join(problems))
+                ) from error
             raise
         finally:
             if self._watcher is not None:
@@ -911,7 +918,16 @@ class ModVariantManager:
             return variant
 
     def _plan_targets(
-        self, mods, selections, *, preset_id="", prepared=None, extra_changes=(), references=None, add_members=None
+        self,
+        mods,
+        selections,
+        *,
+        preset_id="",
+        prepared=None,
+        extra_changes=(),
+        references=None,
+        add_members=None,
+        enabling=False,
     ):
         """校验目标声明及变体原件，生成源配置、运行时文件、偏好和引用的统一变更计划及恢复结果。"""
         store = self.load_prefs()
@@ -947,7 +963,12 @@ class ModVariantManager:
                 snapshot_variables(index, mid, values)
         active = {mid for mid, mod in mods.items() if mod.is_enabled}
         path = self.user_ini_path() if active else None
-        snapshot = user_ini.read_stable(path) if path is not None else None
+        try:
+            snapshot = user_ini.read_stable(path) if path is not None else None
+        except user_ini.UserIniUnstableError as error:
+            if enabling and (error.__cause__ is None or getattr(error.__cause__, "winerror", None) in (32, 33)):
+                raise EnableRuntimeChanged(str(error)) from error
+            raise
         changes, removed = configuration_changes(
             mods,
             index,
@@ -957,6 +978,7 @@ class ModVariantManager:
             runtime_path=path,
             default_ids=defaults,
             source_checks=index.source_checks,
+            enabling=enabling,
         )
         runtime = None
         if path is not None:
@@ -985,35 +1007,41 @@ class ModVariantManager:
         extra_changes=(),
         references=None,
         add_members=None,
-        retry_inventory=False,
+        enabling=False,
     ):
         """执行目标配置计划并清空声明缓存，返回触及成员、移除键和刷新提示。"""
-        for attempt in range(2 if retry_inventory else 1):
-            changes, outcome = self._plan_targets(
-                mods,
-                selections,
-                preset_id=preset_id,
-                extra_changes=extra_changes,
-                references=references,
-                add_members=add_members,
-            )
+        for attempt in range(2 if enabling else 1):
+            try:
+                changes, outcome = self._plan_targets(
+                    mods,
+                    selections,
+                    preset_id=preset_id,
+                    extra_changes=extra_changes,
+                    references=references,
+                    add_members=add_members,
+                    enabling=enabling,
+                )
+            except EnableRuntimeChanged:
+                if attempt or not enabling:
+                    raise
+                continue
             try:
                 self._execute(mods, changes)
-            except IniInventoryChanged:
-                # 重试不得接纳并覆盖同期产生的新偏好、预设选择或加载器写入。
-                if (
-                    attempt
-                    or not retry_inventory
-                    or any(
+            except (IniInventoryChanged, EnableRuntimeChanged) as error:
+                if not enabling:
+                    raise
+                for change in changes:
+                    if (
                         isinstance(change, FileChange)
                         and change.before != change.after
+                        and not (isinstance(error, EnableRuntimeChanged) and change.shared_runtime)
                         and read_bytes(change.path) != change.before
-                        for change in changes
-                    )
-                ):
+                    ):
+                        raise VariantRecoveryError(tr("文件已被外部修改：{path}", path=change.path)) from error
+                if attempt:
                     raise
                 self._ini_cache.clear()
-                logger.info("启用期间 INI 清单变化，重新读取后重试 (%s)", ", ".join(mods))
+                logger.info("启用期间配置变化，重新读取后重试 (%s)：%s", ", ".join(mods), error)
                 continue
             self._ini_cache.clear()
             return outcome
@@ -1101,9 +1129,9 @@ class ModVariantManager:
                             selections,
                             references={current_id: selections},
                             add_members={current_id: {mid: mod.node_id for mid, mod in mods.items()}},
-                            retry_inventory=True,
+                            enabling=True,
                         )
-                    except PersistNamespaceUnavailable as error:
+                    except (PersistNamespaceUnavailable, EnableRuntimeChanged) as error:
                         issue = str(error)
                 if issue:
                     # 外观恢复不阻断基础启用；仅追加成员，保留已有选择、配置文件和私有偏好。
@@ -1352,6 +1380,11 @@ class ModVariantManager:
                         continue
                     if operation.phase == "committed":
                         fs.unlink(record, missing_ok=True)
+                    elif operation.phase == "recovery_required" and legacy_enable_reverted(
+                        operation, self.user_ini_path(gid), path, self._manager._preset_manager._presets_file
+                    ):
+                        record.rename(record.with_suffix(".json.bak"))
+                        logger.info("旧版启用已撤销，保留加载器新配置并备份恢复记录：%s", record)
                     elif (
                         owner
                         and operation.phase == "applied"

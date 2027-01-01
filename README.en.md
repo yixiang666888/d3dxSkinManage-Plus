@@ -197,7 +197,7 @@ Jump to: [Categories and Mods](docs/tutorials/chapters/en/ch3-categories-and-mod
 [Online downloads and updates](docs/tutorials/chapters/en/ch5-online-mods-and-updates.md) ·
 [Backup and troubleshooting](docs/tutorials/chapters/en/ch8-data-backup-and-troubleshooting.md).
 
-**Read the guides offline, too.** Complete release packages include HTML user and plugin guides in `docs/`; double-click a file to open it.
+**Read the guides offline.** Click **Help Center** above **About** in the sidebar or press `F1` to read alongside the manager. If WebView2 is unavailable, the guides open in your default browser. You can also double-click the HTML files in `docs/`.
 Each file embeds its images and both languages, with language switching, a searchable table of contents, and expandable images.
 Start with `d3dxSkinManage-Plus User Guide.html` or `d3dxSkinManage-Plus Plugin Development Guide.html` for English.
 See the [tutorial index](docs/tutorials/README.md) for file details and maintenance information (in Chinese).

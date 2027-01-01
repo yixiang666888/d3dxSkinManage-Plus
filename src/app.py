@@ -83,6 +83,9 @@ class App:
 
         taskbar.configure_process()
 
+        from src.ui.dialogs.help_center import initialize_webview
+
+        initialize_webview()
         phase_started = perf_counter()
         self._qt_app = QApplication(sys.argv)
         self._qt_app.setApplicationName(APP_NAME)

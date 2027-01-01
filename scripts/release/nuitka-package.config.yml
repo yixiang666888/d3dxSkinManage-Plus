@@ -15,3 +15,12 @@
             if image.mode == "RGBA" and str(path).lower().endswith((".jpg", ".jpeg", ".jpe", ".jfif")):
                 image = image.convert("RGB")
             image.save(path)
+
+- module-name: 'PySide6.QtWebView' # checksum: 90e1a4b1
+  dlls:
+    - from_filenames:
+        relative_path: 'plugins/webview'
+        prefixes:
+          - 'qtwebview_webview2'
+      dest_path: 'PySide6/qt-plugins/webview'
+      when: 'win32'

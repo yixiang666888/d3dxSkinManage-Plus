@@ -19,6 +19,7 @@ from src.core.persist_vars import (
 from src.core.preset_deployment_plan import build_preset_deployment_plan
 from src.models.mod_variant import ModVariant
 from tests.core.test_enable_without_runtime_namespace import _prepare
+from tests.core.test_named_variant_coordination import add_mod
 from tests.core.test_named_variant_manager import enable, save
 from tests.core.test_variant_preset_switch import env as env
 
@@ -62,6 +63,56 @@ def test_absolute_namespace_enables_without_rewriting_mod(env, background):
 
     assert (target / "merged.ini").read_bytes() == before
     assert override.read_bytes() == before
+    assert Path(mod.path).read_bytes() == source
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_identical_declarations_allow_enable_and_variant_roundtrip(env, background):
+    """归档内的重复声明不阻断启用、外观保存和恢复，也不改写原始 INI。"""
+    manager = env["mm"]
+    body = "[Constants]\nglobal persist $choice = 0\nglobal persist $other = 1\nglobal persist $choice = 0\n"
+    mod = add_mod(env, "Repeated", body)
+    source = Path(mod.path).read_bytes()
+    values = {r"$\mods\repeated\merged.ini\choice": "2", r"$\mods\repeated\merged.ini\other": "3"}
+    env["user_ini"].write_text("[Constants]\n$unrelated = 7\n", encoding="utf-8")
+
+    if background:
+        staged = manager._storage.materialize_deployment(mod.path, mod.mod_id, mod.folder_name, active=False)
+        prepared = EnablePreparation(manager, mod.mod_id, staged, stage_only=True).run()
+        assert prepared.completed
+        assert prepared.outcome.applied == (mod.mod_id,)
+        enabled = manager.finalize_enable(
+            mod.mod_id,
+            True,
+            deploy_path=prepared.deploy_path,
+            source_receipt=prepared.source_receipt,
+            preparation=prepared,
+        )
+        assert prepared.published
+    else:
+        enabled = manager.toggle_mod(mod.mod_id)
+    assert enabled is not None and enabled.is_enabled
+    assert mod.mod_id in manager.preset_manager.get_current("g1").enabled_mod_ids
+
+    env["user_ini"].write_text(user_ini.apply_values("[Constants]\n$unrelated = 7\n", values), encoding="utf-8")
+    variant = manager.variants.save_variant(mod.mod_id, "Saved")
+    assert {item.variable: item.value for item in variant.variables} == {"choice": "2", "other": "3"}
+    manager.variants.apply_variant(mod.mod_id, None)
+    assert user_ini.parse_persisted_values(env["user_ini"].read_text(encoding="utf-8")) == {"$unrelated": "7"}
+    manager.variants.apply_variant(mod.mod_id, variant.variant_id)
+    assert user_ini.parse_persisted_values(env["user_ini"].read_text(encoding="utf-8")) == {
+        "$unrelated": "7",
+        **values,
+    }
+    assert not manager.toggle_mod(mod.mod_id).is_enabled
+    enabled = manager.toggle_mod(mod.mod_id)
+    assert enabled.is_enabled
+    assert user_ini.parse_persisted_values(env["user_ini"].read_text(encoding="utf-8")) == {
+        "$unrelated": "7",
+        **values,
+    }
+    assert override_path_for(mod.path, "merged.ini").read_bytes() == body.encode("utf-8")
+    assert (Path(enabled.deployed_path) / "merged.ini").read_bytes() == body.encode("utf-8")
     assert Path(mod.path).read_bytes() == source
 
 

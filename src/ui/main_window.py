@@ -796,6 +796,18 @@ class MainWindow(QMainWindow):
         # _update_launch_buttons）。折叠菜单时只显示图标。
         self._launch_buttons: list[tuple[QPushButton, str, str]] = []
 
+        self._help_window = None
+        self._help_btn = QPushButton(t("帮助中心"))
+        self._help_btn.setObjectName("navLaunchBtn")
+        self._help_btn.setAccessibleName(t("帮助中心"))
+        icons.apply_icon(self._help_btn, "status/help")
+        self._help_btn.setIconSize(QSize(18, 18))
+        self._help_btn.clicked.connect(self._open_help_center)
+        self._shortcut_settings.changed.connect(self._update_help_tooltip)
+        self._update_help_tooltip()
+        nav_container_layout.addWidget(self._help_btn)
+        self._launch_buttons.append((self._help_btn, t("帮助中心"), "status/help"))
+
         # 关于按钮（导航底部独立入口）
         # 关于页低频，放在主导航列表「下方」（列表 stretch=1 撑开，按钮被推到底部，
         # 与高频导航项以空白分隔）。复用 navLaunchBtn 外观/折叠/图标自动重涂机制；
@@ -1073,6 +1085,7 @@ class MainWindow(QMainWindow):
         from src.ui.window_shortcuts import install_window_shortcuts
 
         self._shortcut_dispatcher = ShortcutDispatcher(self._shortcut_settings, self)
+        self._shortcut_dispatcher.register_window_action("help.open", self._open_help_center)
         self._shortcut_dispatcher.register_window_action("mod.import", self._on_overview_import_requested)
         self._shortcut_dispatcher.register_window_action("view.refresh", lambda: self._refresh_current(manual=True))
         self._overview_page.install_shortcuts(self._shortcut_dispatcher)
@@ -1712,7 +1725,7 @@ class MainWindow(QMainWindow):
         # 动画起点 = 当前实际宽度（即便上一轮过渡未完，width 也是当前帧值 → 平滑接力）
         start_w = self._nav_container.width()
         # 折叠态下让导航项/启动按钮的 SVG 图标水平居中（QSS 据 collapsed 属性切换对齐）
-        for w in (self._nav, self._launch_loader_btn, self._launch_game_btn, self._about_btn, self._plugin_cmd_btn):
+        for w in (self._nav, *(button for button, _, _ in self._launch_buttons)):
             w.setProperty("collapsed", self._nav_collapsed)
             w.style().unpolish(w)
             w.style().polish(w)
@@ -1967,6 +1980,29 @@ class MainWindow(QMainWindow):
         # 选中指示条滑到新菜单项（菜单项之间的过渡动画）
         self._update_nav_indicator(animate=True)
         self._update_lock_overlay()
+
+    def _update_help_tooltip(self) -> None:
+        """折叠导航时也显示帮助名称和当前有效快捷键。"""
+        binding = self._shortcut_settings.binding("help.open")
+        self._help_btn.setToolTip(t("帮助中心") + (f" ({binding})" if binding else ""))
+
+    def _open_help_center(self) -> None:
+        """复用独立的帮助窗口，保留主窗口页面及当前阅读位置。"""
+        if self._help_window is None:
+            from src.ui.dialogs.help_center import HelpCenter
+
+            self._help_window = HelpCenter(self)
+            self._help_window.finished.connect(self._help_closed)
+        window = self._help_window
+        if window.isMinimized():
+            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _help_closed(self) -> None:
+        """关闭后允许重新创建阅读器。"""
+        self._help_window = None
 
     def _on_about_clicked(self) -> None:
         """底部「关于」按钮：切到关于页，清掉顶部导航选中态。"""
@@ -6481,6 +6517,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             self._ensure_toast().done(tr("正在停止插件操作，请稍候"), ok=False, hold_ms=2500)
             return
+        if getattr(self, "_help_window", None) is not None:
+            self._help_window.close()
         # 保存窗口尺寸和最大化状态；最大化时记录 normalGeometry，以便正确还原。
         try:
             is_max = self.isMaximized()

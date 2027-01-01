@@ -10,7 +10,7 @@ from src.core.deployment_preparation import DeploymentPreparation
 from src.core.mod_package import overrides_seeded, seed_ini_overrides
 from src.core.mod_variant_manager import ModVariantManager
 from src.core.operation_preflight import confirm_deployment, confirm_metadata, confirm_source
-from src.core.variant_operation import FileChange, VariantOperation, read_bytes
+from src.core.variant_operation import read_bytes
 from src.utils.i18n import t as tr
 
 
@@ -180,14 +180,8 @@ class EnablePreparation:
             return ()
         errors = []
         for original in reversed(self.variants.enable_operations):
-            changes = [FileChange(c.path, c.after, c.before) for c in original.changes if c.before != c.after]
-            if not changes:
-                continue
-            operation = VariantOperation(original.journal_path.parent, self.game_id, (self.mod_id,), changes)
             try:
-                operation.prepare()
-                operation.apply()
-                operation.commit()
+                errors.extend(original.revert_committed())
             except (OSError, ValueError, RuntimeError) as error:
                 errors.append(str(error))
         self.variants.enable_operations.clear()

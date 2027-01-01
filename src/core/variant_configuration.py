@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from functools import partial
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from src.core.mod_package import (
 )
 from src.core.persist_vars import declaration_fingerprint, read_default_values, snapshot_variables
 from src.core.variant_default_cache import DefaultIniCache
-from src.core.variant_operation import FileChange
+from src.core.variant_operation import FileChange, read_bytes
 from src.utils.i18n import t as tr
 
 
@@ -51,7 +52,16 @@ def default_values(mod, index, cache: DefaultIniCache) -> dict[str, str]:
 
 
 def configuration_changes(
-    mods: dict, index, targets: dict, snapshot, active_ids: set, *, runtime_path=None, default_ids=(), source_checks=()
+    mods: dict,
+    index,
+    targets: dict,
+    snapshot,
+    active_ids: set,
+    *,
+    runtime_path=None,
+    default_ids=(),
+    source_checks=(),
+    enabling=False,
 ):
     """核对全部目标并冻结共享的命名或默认配置修改。"""
     defaults = set(default_ids)
@@ -85,5 +95,41 @@ def configuration_changes(
     updated = user_ini.apply_values(stripped, updates)
     after = user_ini.encode_ini_text(updated, encoding) if snapshot is not None or updates else None
     # 文件缺失也是比较前提，默认值本身不会创建文件。
-    changes.append(FileChange(Path(runtime_path), before, after))
+    changes.append(FileChange(Path(runtime_path), before, after, shared_runtime=enabling))
     return changes, max(removed, 0)
+
+
+def _preset_links(payload, mod_id):
+    """只比较目标 Mod 的组合成员关系和选择，不受其它成员及更新时间影响。"""
+    links = {}
+    for preset in json.loads(payload)["presets"]:
+        nodes = [node for node, members in preset["character_mods"].items() if mod_id in members]
+        selections = preset.get("mod_variants", {})
+        if nodes or mod_id in selections:
+            links[preset["id"]] = (sorted(nodes), selections.get(mod_id))
+    return links
+
+
+def legacy_enable_reverted(operation, runtime, preferences, presets):
+    """只识别旧版基础启用已撤销、仅加载器配置被后续保存取代的记录。"""
+    if operation.phase != "recovery_required" or operation.metadata or len(operation.mod_ids) != 1:
+        return False
+    writes = {item.path: item for item in operation.changes if item.before != item.after}
+    if set(writes) != {runtime, preferences, presets} or writes[runtime].shared_runtime:
+        return False
+    if read_bytes(runtime) in (writes[runtime].before, writes[runtime].after):
+        return False
+    mod_id = operation.mod_ids[0]
+    try:
+        before = _preset_links(writes[presets].before, mod_id)
+        after = _preset_links(writes[presets].after, mod_id)
+        if len(after.keys() - before.keys()) != 1 or _preset_links(read_bytes(presets), mod_id) != before:
+            return False
+        old = json.loads(writes[preferences].before or b"{}")
+        current = read_bytes(preferences)
+        if current is None and writes[preferences].before is not None:
+            return False
+        latest = json.loads(current or b"{}")
+        return latest.get("mods", {}).get(mod_id) == old.get("mods", {}).get(mod_id)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False

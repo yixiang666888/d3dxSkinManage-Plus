@@ -16,6 +16,7 @@ def test_existing_commands_keep_their_default_bindings(temp_data_dir):
     from src.core.shortcuts import COMMANDS
 
     expected = {
+        "help.open": "F1",
         "edit.copy": "Ctrl+C",
         "edit.cut": "Ctrl+X",
         "edit.paste": "Ctrl+V",
@@ -28,6 +29,13 @@ def test_existing_commands_keep_their_default_bindings(temp_data_dir):
     assert {key: commands[key].default for key in expected} == expected
     assert "preview" not in commands["edit.paste"].contexts
     assert "preset" not in commands["edit.delete"].contexts
+
+
+def test_existing_f1_override_wins_over_help_default(temp_data_dir):
+    store = make_store()
+    store.config.set_atomic("shortcuts.overrides", {"view.refresh": "F1"})
+    assert store.binding("view.refresh") == "F1"
+    assert store.bindings["help.open"] is None
 
 
 def test_saved_custom_binding_has_priority_over_a_new_default(temp_data_dir):

@@ -1,7 +1,8 @@
 """解析有效 INI 中的 global persist 声明，建立变量到 Mod 的唯一归属索引。
 
 模块不依赖 Qt，也不读取磁盘；调用方传入相对路径与文本，归档使用已准备的覆盖文件。
-空 mod_id、无法确定的命名空间、重复声明和未声明变量均不参与值写回，并产生诊断。
+同一 INI 内相同变量和初始值的重复声明仅登记一次。
+空 mod_id、无法确定的命名空间、冲突声明和未声明变量均不参与值写回，并产生诊断。
 不得通过显示名称、目录名称片段或导入顺序推断归属。
 
 显式 namespace 位于首个段落之前，与部署路径无关。隐式命名空间是 INI 相对
@@ -136,8 +137,9 @@ def parse_persist_vars(text: str) -> list[str]:
 
 
 def _persist_declarations(text: str) -> Iterable[tuple[str, str | None]]:
-    """保留重复声明，并区分初始化值缺失和空值。"""
+    """合并同一 INI 内相同的声明，保留初始值冲突并区分缺失值和空值。"""
     section = ""
+    seen: set[tuple[str, str]] = set()
     for line in text.splitlines():
         m = _SECTION_RE.match(line)
         if m:
@@ -151,7 +153,14 @@ def _persist_declarations(text: str) -> Iterable[tuple[str, str | None]]:
         mods = {w.casefold() for w in m.group("mods").split()}
         if "global" not in mods or "persist" not in mods:
             continue
-        yield m.group("var").casefold(), m.group("init")
+        var, initial = m.group("var").casefold(), m.group("init")
+        # 仅在本次 INI 解析内折叠；不同初始值、不同文件和不同 Mod 仍须检查冲突。
+        # 未初始化等价于字面量 0，显式空值必须保留以供默认值校验拒绝。
+        identity = (var, "0" if initial is None else initial)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        yield var, initial
 
 
 def implicit_namespace(prefix: str, rel: str) -> str:

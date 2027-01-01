@@ -126,7 +126,7 @@ def build_command(args: argparse.Namespace) -> list[str]:
     cmd.append("--onefile" if args.onefile else "--standalone")
     cmd += [
         "--enable-plugin=pyside6",  # Qt 绑定及 platforms/imageformats/iconengines 等插件
-        "--include-qt-plugins=sensible,multimedia",  # 原生视频解码与音频后端
+        "--include-qt-plugins=sensible,multimedia",
         "--include-package=windows_capture",  # 场景捕获的 Rust 扩展及 Python 包装
         f"--user-package-configuration-file={ROOT / 'scripts' / 'release' / 'nuitka-package.config.yml'}",
         "--nofollow-import-to=cv2",  # 捕获库的图片保存已改用 Pillow，不携带 OpenCV
@@ -362,6 +362,16 @@ def _validate_documentation_output(directory: Path, product_dir: Path) -> None:
         or source.is_relative_to(target)
     ):
         raise ValueError(f"教程输出目录无效：{directory}")
+
+
+def validate_webview(distribution: Path) -> None:
+    """拒绝缺失原生后端或意外捆绑 Chromium 的发行包。"""
+    plugin = distribution / "PySide6/qt-plugins/webview/qtwebview_webview2.dll"
+    if not plugin.is_file():
+        raise FileNotFoundError(f"缺少 WebView2 插件：{plugin}")
+    unwanted = next((path for path in distribution.rglob("*.dll") if "webengine" in path.name.lower()), None)
+    if unwanted:
+        raise ValueError(f"发行包不应包含 WebEngine：{unwanted}")
 
 
 def build_documentation() -> Path:
@@ -625,6 +635,12 @@ def main() -> int:
     ]
     if missing_dictionaries:
         print("[X] 发行包缺少拼音词典：" + ", ".join(missing_dictionaries))
+        return 1
+
+    try:
+        validate_webview(OUTPUT_DIR / "run_app.dist")
+    except (OSError, ValueError) as error:
+        print(f"[X] 检查帮助阅读器失败：{error}")
         return 1
 
     try:

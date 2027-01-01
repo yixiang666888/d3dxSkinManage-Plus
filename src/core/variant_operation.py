@@ -37,9 +37,11 @@ def digest(data: bytes | None) -> str:
     return hashlib.sha256(data).hexdigest() if data is not None else ""
 
 
-def atomic_write(path: Path, payload: bytes | None) -> None:
+def atomic_write(path: Path, payload: bytes | None, *, verify_before_replace: Callable[[], None] | None = None) -> None:
     """原子写入并刷新文件内容，传入 None 时删除文件；始终清理写入临时文件。"""
     if payload is None:
+        if verify_before_replace is not None:
+            verify_before_replace()
         fs.unlink(path, missing_ok=True)
         return
     fs.ensure_dir(path.parent)
@@ -49,6 +51,8 @@ def atomic_write(path: Path, payload: bytes | None) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        if verify_before_replace is not None:
+            verify_before_replace()
         os.replace(temporary, fs.native_path(path))
     finally:
         if os.path.exists(temporary):
@@ -62,6 +66,7 @@ class FileChange:
     path: Path
     before: bytes | None
     after: bytes | None
+    shared_runtime: bool = False
 
     def to_dict(self) -> dict:
         """将可移植路径、前后内容编码及摘要转换为恢复日志结构。"""
@@ -71,6 +76,7 @@ class FileChange:
             "after": _encode(self.after),
             "before_hash": digest(self.before),
             "after_hash": digest(self.after),
+            **({"shared_runtime": True} if self.shared_runtime else {}),
         }
 
 
@@ -82,6 +88,46 @@ class VariantRecoveryError(RuntimeError):
 
 class IniInventoryChanged(VariantRecoveryError):
     """INI 成员发生变化，调用方只能在确认原状态完整保留后重建计划。"""
+
+
+class EnableRuntimeChanged(VariantRecoveryError):
+    """启用期间加载器重写了共享的运行时配置。"""
+
+
+def _read_change(change: FileChange) -> bytes | None:
+    """仅将加载器独占共享文件的情况视作可重试的写入冲突。"""
+    try:
+        return read_bytes(change.path)
+    except OSError as error:
+        if change.shared_runtime and getattr(error, "winerror", None) in (32, 33):
+            raise EnableRuntimeChanged(str(error)) from error
+        raise
+
+
+def _verify_file(change: FileChange, expected: bytes | None, message: str) -> None:
+    """区分共享运行时冲突与必须中止的普通配置冲突。"""
+    if _read_change(change) != expected:
+        error_type = EnableRuntimeChanged if change.shared_runtime else VariantRecoveryError
+        raise error_type(message)
+
+
+def _write_change(change: FileChange, expected: bytes | None, target: bytes | None) -> None:
+    """在共享文件替换前再次比较，避免覆盖准备临时文件时产生的新版本。"""
+    if not change.shared_runtime:
+        atomic_write(change.path, target)
+        return
+    try:
+        atomic_write(
+            change.path,
+            target,
+            verify_before_replace=lambda: _verify_file(
+                change, expected, tr("文件已被外部修改：{path}", path=change.path)
+            ),
+        )
+    except OSError as error:
+        if getattr(error, "winerror", None) in (32, 33):
+            raise EnableRuntimeChanged(str(error)) from error
+        raise
 
 
 def _source_inventory_image(inventory) -> str:
@@ -227,8 +273,7 @@ class VariantOperation:
             for guard in self.prerequisites:
                 guard.verify()
             for change in self.changes:
-                if read_bytes(change.path) != change.before:
-                    raise VariantRecoveryError(tr("文件已被外部修改，未开始应用：{path}", path=change.path))
+                _verify_file(change, change.before, tr("文件已被外部修改，未开始应用：{path}", path=change.path))
             self.phase = "prepared"
             self._persist()
 
@@ -241,20 +286,21 @@ class VariantOperation:
                 self.prepare()
             if self.phase != "prepared":
                 raise VariantRecoveryError(tr("变体操作不处于可应用阶段"))
+            written = []
             try:
                 for guard in self.prerequisites:
                     guard.verify()
                 for change in self.changes:
-                    if read_bytes(change.path) != change.before:
-                        raise VariantRecoveryError(tr("文件已被外部修改：{path}", path=change.path))
+                    _verify_file(change, change.before, tr("文件已被外部修改：{path}", path=change.path))
                     if change.before != change.after:
-                        atomic_write(change.path, change.after)
-                    if read_bytes(change.path) != change.after:
-                        raise VariantRecoveryError(tr("文件写入回读不一致：{path}", path=change.path))
+                        _write_change(change, change.before, change.after)
+                        written.append(change)
+                    _verify_file(change, change.after, tr("文件写入回读不一致：{path}", path=change.path))
                 self.verify_applied()
                 self.phase = "applied"
                 self._persist()
             except Exception as error:
+                self.changes = tuple(written)
                 problems = self.rollback()
                 if problems:
                     raise VariantRecoveryError(
@@ -266,8 +312,7 @@ class VariantOperation:
         """发布应用状态前重新检查每个目标。"""
         with PREFS_LOCK:
             for change in self.changes:
-                if read_bytes(change.path) != change.after:
-                    raise VariantRecoveryError(tr("文件已被外部修改，配置校验失败：{path}", path=change.path))
+                _verify_file(change, change.after, tr("文件已被外部修改，配置校验失败：{path}", path=change.path))
             for guard in self.prerequisites:
                 guard.verify()
 
@@ -294,6 +339,16 @@ class VariantOperation:
             except OSError:
                 pass
 
+    def revert_committed(self) -> tuple[str, ...]:
+        """为尚未发布的启用操作持久化撤销意图，再按原写入快照回滚。"""
+        with PREFS_LOCK:
+            if self.phase != "committed":
+                raise VariantRecoveryError(tr("配置文件尚未全部写入，不能提交"))
+            undo = VariantOperation(self.journal_path.parent, self.game_id, self.mod_ids, self.changes)
+            undo.phase = "applied"
+            undo._persist()
+            return undo.rollback()
+
     def rollback(self) -> tuple[str, ...]:
         """逆序恢复仍等于本次写入值的文件，保留外部修改并记录待恢复阶段。
 
@@ -307,16 +362,18 @@ class VariantOperation:
                 if change.before == change.after:
                     continue
                 try:
-                    current = read_bytes(change.path)
+                    current = _read_change(change)
                     if current == change.before:
                         continue
                     if current != change.after:
-                        problems.append(tr("文件有外部修改，已保留：{path}", path=change.path))
+                        if not change.shared_runtime:
+                            problems.append(tr("文件有外部修改，已保留：{path}", path=change.path))
                         continue
-                    atomic_write(change.path, change.before)
-                    if read_bytes(change.path) != change.before:
-                        problems.append(tr("恢复回读不一致：{path}", path=change.path))
-                except OSError as error:
+                    _write_change(change, change.after, change.before)
+                    _verify_file(change, change.before, tr("恢复回读不一致：{path}", path=change.path))
+                except EnableRuntimeChanged:
+                    continue
+                except (OSError, VariantRecoveryError) as error:
                     problems.append(f"{change.path}：{error}")
             if problems:
                 self.phase = "recovery_required"
@@ -348,7 +405,10 @@ class VariantOperation:
             before, after = _decode(raw.get("before")), _decode(raw.get("after"))
             if digest(before) != raw.get("before_hash") or digest(after) != raw.get("after_hash"):
                 raise ValueError(tr("恢复文件哈希不一致：{target}", target=target))
-            changes.append(FileChange(target, before, after))
+            shared_runtime = raw.get("shared_runtime", False)
+            if not isinstance(shared_runtime, bool):
+                raise ValueError(tr("变体恢复记录类型无效"))
+            changes.append(FileChange(target, before, after, shared_runtime=shared_runtime))
         for raw in data.get("prerequisites", []):
             target = restore_path(raw["path"])
             scope, expected = raw["scope"], raw["expected"]

@@ -196,7 +196,7 @@ python -m venv .venv
 [在线下载与更新](docs/tutorials/chapters/zh/ch5-在线Mod与更新.md) ·
 [备份与排障](docs/tutorials/chapters/zh/ch8-数据备份与排障.md)。
 
-**离线也能看教程。** 完整构建包的 `docs/` 内附有使用教程和插件开发指南 HTML，双击即可阅读。
+**离线也能看教程。** 在左侧「关于」上方点击「帮助中心」或按 `F1`，即可边看教程边操作管理器。没有 WebView2 时会改用默认浏览器，也可以双击发行包 `docs/` 中的 HTML。
 每份文件内嵌图片和中英文正文，支持切换语言、筛选目录和放大配图。更多说明见[教程入口](docs/tutorials/README.md)。
 
 <a id="faq"></a>

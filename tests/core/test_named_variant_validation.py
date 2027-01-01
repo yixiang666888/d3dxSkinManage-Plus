@@ -172,6 +172,46 @@ def test_duplicate_declarations_within_one_mod_lose_ownership(inis):
         declaration_fingerprint(index, "mod-a")
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize(
+    ("first", "repeated"),
+    [
+        ("global persist $v = 0", "global persist $v = 0"),
+        ("global persist $v = 0", "  PERSIST GLOBAL $V = 0 ; repeated declaration"),
+        ("global persist $v", "global persist $v"),
+        ("global persist $v", "global persist $v = 0"),
+    ],
+)
+def test_identical_declarations_in_one_ini_roundtrip_as_one_variable(explicit, first, repeated):
+    preamble = "namespace = shared\n" if explicit else ""
+    original = preamble + f"[Constants]\n{first}\nglobal persist $other = 1\n"
+    body = (("merged.ini", original + repeated + "\n"),)
+    index = _index(body)
+    namespace = "shared" if explicit else r"mods\old\merged.ini"
+    values = {f"$\\{namespace}\\v": "2", f"$\\{namespace}\\other": "3"}
+
+    assert not index.conflicts
+    assert len(index.declarations) == 2
+    fingerprint = declaration_fingerprint(index, "mod-a")
+    assert fingerprint == declaration_fingerprint(_index((("merged.ini", original),)), "mod-a")
+    variant = ModVariant(
+        "saved", "Saved", snapshot_variables(index, "mod-a", values), declaration_fingerprint=fingerprint
+    )
+    assert len(variant.variables) == 2
+    assert resolve_variant_values(index, "mod-a", variant) == values
+    assert read_default_values(index, "mod-a", body) == {
+        f"$\\{namespace}\\v": "0",
+        f"$\\{namespace}\\other": "1",
+    }
+
+
+def test_conflicting_body_defaults_are_rejected_after_identical_declarations():
+    text = "[Constants]\nglobal persist $v = 0\nglobal persist $v = 0\n"
+    index = _index((("merged.ini", text),))
+    with pytest.raises(ValueError, match="重复变量声明"):
+        read_default_values(index, "mod-a", (("merged.ini", text + "global persist $v = 1\n"),))
+
+
 def test_cross_mod_conflicts_block_the_entire_snapshot():
     text = "namespace = shared\n[Constants]\nglobal persist $v = 0\n"
     index = build_attribution_index(

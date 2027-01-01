@@ -75,6 +75,14 @@ COMMANDS = (
         frozenset({"text", "overview"}),
     ),
     ShortcutCommand(
+        "help.open",
+        "general",
+        N_("帮助中心"),
+        N_("打开离线使用教程和插件开发指南"),
+        "F1",
+        frozenset({"window"}),
+    ),
+    ShortcutCommand(
         "view.refresh",
         "general",
         N_("刷新"),
