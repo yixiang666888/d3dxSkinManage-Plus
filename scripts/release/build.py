@@ -75,6 +75,37 @@ ICON = RESOURCES / "app.ico"  # 存在则用作程序图标（可选）
 RUNTIME_ARTIFACTS = ("data", "config", "cache", "logs", "plugins")
 DEFAULT_INDEX_URL = "https://pypi.org/simple"
 
+
+def _is_inside_root(path_str: str) -> bool:
+    """判断路径是否位于项目根目录内（解析失败时按“不在内”处理）。"""
+    try:
+        return Path(path_str).resolve().is_relative_to(ROOT.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _prepare_build_environment() -> None:
+    """把 Nuitka 缓存与链接器临时目录收进项目 ``build/``。
+
+    Nuitka 默认把缓存写到 ``%LOCALAPPDATA%/Nuitka``，MSVC 链接器默认用
+    ``%TEMP%``；在受限沙箱（如 DSH）里这些目录对构建子进程不可写，会分别
+    报错 ``PermissionError`` 与 ``LNK1104``。缓存与临时文件都是可再生垃圾，
+    故收进 ``build/`` 即可，无需用户手动设环境变量；已显式设在项目内则尊重。
+    """
+    cache_dir = PROJECT_BUILD / "nuitka-cache"
+    temp_dir = PROJECT_BUILD / "temp"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    current = os.environ.get("NUITKA_CACHE_DIR", "").strip()
+    if not current or not _is_inside_root(current):
+        os.environ["NUITKA_CACHE_DIR"] = str(cache_dir)
+        print(f"    [i] Nuitka 缓存目录: {cache_dir}")
+    for name in ("TEMP", "TMP"):
+        current = os.environ.get(name, "").strip()
+        if not current or not _is_inside_root(current):
+            os.environ[name] = str(temp_dir)
+            print(f"    [i] {name} 临时目录: {temp_dir}")
+
 # 运行期必须能 import 的包：(import 名, pip 名)
 REQUIRED = [
     ("PySide6", "PySide6"),
@@ -623,6 +654,7 @@ def main() -> int:
 
     # cwd=ROOT 让 run_app.py 与 --include-package=src 都能正确解析 src 包
     PROJECT_BUILD.mkdir(parents=True, exist_ok=True)
+    _prepare_build_environment()
     result = subprocess.run(cmd, cwd=str(ROOT))
     if result.returncode != 0:
         print(f"\n[X] Nuitka 失败（退出码 {result.returncode}）")
