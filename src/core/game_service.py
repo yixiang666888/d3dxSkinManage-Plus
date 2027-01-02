@@ -20,6 +20,8 @@ class GameConfig:
     id: str = ""
     name: str = ""
     name_en: str = ""
+    # 别名：英文名匹配不到在线游戏时，用别名再搜一次（不分来源）。
+    name_alias: str = ""
     exe_path: str = ""
     migoto_path: str = ""
     mods_path: str = ""  # 「Mod 文件夹」= 部署目录，必须用户显式指定（不从 migoto_path 推导）
@@ -67,6 +69,7 @@ class GameService:
                     id=g["id"],
                     name=g["name"],
                     name_en=g["name_en"],
+                    name_alias=g.get("name_alias", ""),
                     mods_path=g["mods_path"],
                     resource_dir=g["resource_dir"],
                     exe_path=g.get("exe_path", ""),
@@ -100,6 +103,16 @@ class GameService:
             if g.id == game_id:
                 return g
         return None
+
+    def name_en_for(self, game_id: str) -> str:
+        """读取用于在线匹配的游戏英文名；不存在时返回空字符串。"""
+        g = self.get_game(game_id)
+        return (getattr(g, "name_en", "") or "").strip() if g is not None else ""
+
+    def alias_for(self, game_id: str) -> str:
+        """读取游戏英文别名：英文名匹配不到时用别名再搜一次；不存在时返回空字符串。"""
+        g = self.get_game(game_id)
+        return (getattr(g, "name_alias", "") or "").strip() if g is not None else ""
 
     def get_resource_dir(self, game_id: str) -> str:
         """返回游戏在 data 下的资源目录名；未知游戏返回空字符串。
@@ -216,6 +229,7 @@ class GameService:
             "id": gid,
             "name": name,
             "name_en": name_en,
+            "name_alias": (cfg.name_alias or "").strip(),
             "exe_path": (cfg.exe_path or "").strip(),
             "migoto_path": (cfg.migoto_path or "").strip(),
             "mods_path": (cfg.mods_path or "").strip(),

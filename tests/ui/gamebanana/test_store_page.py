@@ -119,11 +119,14 @@ def test_category_failure_stays_in_dropdown_and_retry_recovers(qtbot, store_page
 
 def test_set_game_unknown_switches_to_unknown_view(qtbot, store_page):
     # 等待在线名称匹配完成；无候选时才显示未收录状态。
+    # 未收录提示位于内层堆叠，外层保持浏览视图，筛选栏与面包屑始终可见。
     store_page.set_game("my_homemade_game")
     qtbot.wait_until(
-        lambda: store_page.stack.currentIndex() == GameBananaStorePage.VIEW_UNKNOWN,
+        lambda: store_page.browse_view.stack.currentWidget() is store_page.unknown_view,
         timeout=3000,
     )
+    assert store_page.stack.currentIndex() == GameBananaStorePage.VIEW_MAIN
+    assert store_page.breadcrumb.isVisible()
     assert "my_homemade_game" in store_page.unknown_view.message_label.text()
 
 
@@ -155,7 +158,7 @@ def test_all_at_parent_category_clears_search_and_queries_parent(qtbot, store_pa
 def test_set_game_known_switches_back_to_browse(qtbot, store_page):
     store_page.set_game("my_homemade_game")
     qtbot.wait_until(
-        lambda: store_page.stack.currentIndex() == GameBananaStorePage.VIEW_UNKNOWN,
+        lambda: store_page.browse_view.stack.currentWidget() is store_page.unknown_view,
         timeout=3000,
     )
     store_page.set_game("game_b")
@@ -291,7 +294,10 @@ def test_proxy_change_retries_current_unresolved_game(qtbot, store_page, fake_gb
     fake_gb_client.update_proxy.side_effect = update_proxy
     fake_gb_client.proxy = None
     store_page.set_game("game_online")
-    qtbot.wait_until(lambda: store_page.stack.currentIndex() == GameBananaStorePage.VIEW_UNKNOWN, timeout=3000)
+    qtbot.wait_until(
+        lambda: store_page.browse_view.stack.currentWidget() is store_page.unknown_view,
+        timeout=3000,
+    )
 
     try:
         store_page.apply_proxy("http://127.0.0.1:8123")
@@ -314,7 +320,10 @@ def test_empty_online_match_switches_to_unknown_view(qtbot, store_page, fake_gb_
     store_page.set_game("game_online")
 
     qtbot.wait_until(lambda: fake_gb_client.match_game.await_count == 1, timeout=3000)
-    qtbot.wait_until(lambda: store_page.stack.currentIndex() == GameBananaStorePage.VIEW_UNKNOWN, timeout=3000)
+    qtbot.wait_until(
+        lambda: store_page.browse_view.stack.currentWidget() is store_page.unknown_view,
+        timeout=3000,
+    )
     assert "Example Online Game" in store_page.unknown_view.message_label.text()
     assert "example online game" not in GameConfigStore().get_gamebanana_overrides()
 
@@ -337,7 +346,10 @@ def test_stale_online_match_failure_does_not_replace_current_game(qtbot, store_p
 def test_reset_then_refresh_does_not_query_the_previous_game(qtbot, store_page, fake_gb_client):
     """清空游戏后，刷新不得重新发起已删除游戏的名称查询。"""
     store_page.set_game("game_online")
-    qtbot.wait_until(lambda: store_page.stack.currentIndex() == GameBananaStorePage.VIEW_UNKNOWN, timeout=3000)
+    qtbot.wait_until(
+        lambda: store_page.browse_view.stack.currentWidget() is store_page.unknown_view,
+        timeout=3000,
+    )
     fake_gb_client.match_game.reset_mock()
 
     store_page.reset_to_empty()

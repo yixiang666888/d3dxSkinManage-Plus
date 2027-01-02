@@ -25,6 +25,7 @@ from src.ui import anim, theme
 from src.ui.widgets.gb_adaptive_grid import GbAdaptiveGrid
 from src.ui.widgets.gb_breadcrumb_bar import GbBreadcrumbBar
 from src.ui.widgets.gb_filter_bar import GbFilterBar
+from src.ui.widgets.gb_unknown_game_view import GbUnknownGameView
 from src.ui.widgets.spinner import LoadingIndicator, Spinner
 from src.utils.i18n import t as tr
 
@@ -133,9 +134,13 @@ class GbBrowseView(QFrame):
             tr("未找到匹配的 Mod，试试其他关键词。"),
             alignment=Qt.AlignmentFlag.AlignCenter,
         )
+        # 未收录提示与网格共用内层堆叠，切换时筛选栏与面包屑保持可见，
+        # 用户仍可经面包屑来源选择器切换到 Nexus Mods。
+        self.unknown_view = GbUnknownGameView()
         self.stack.addWidget(self.grid)
         self.stack.addWidget(self.loading_state)
         self.stack.addWidget(self.empty_state)
+        self.stack.addWidget(self.unknown_view)
         outer.addWidget(self.stack, 1)
 
         # 分页加载条以堆叠视图为父对象，独立于内容布局，使用垂直位移显示或隐藏。
@@ -167,6 +172,10 @@ class GbBrowseView(QFrame):
     def show_empty(self) -> None:
         """切换到搜索无匹配结果的提示视图。"""
         self.stack.setCurrentWidget(self.empty_state)
+
+    def show_unknown(self) -> None:
+        """切换到 GameBanana 未收录游戏的提示视图。"""
+        self.stack.setCurrentWidget(self.unknown_view)
 
     def show_grid(self) -> None:
         # 仅从加载或空状态进入网格时播放整页淡入；分页追加由卡片队列逐项显示。

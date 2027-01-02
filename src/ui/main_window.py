@@ -219,6 +219,8 @@ class MainWindow(QMainWindow):
         self._import_controller = None
         # 商店安装请求按批次排队，避免同时完成的下载替换正在使用的导入控制器。
         self._pending_gb_installs: list = []
+        # Nexus 选定本地文件后的安装请求同样排队，等待当前导入结束再处理。
+        self._pending_nexus_installs: list = []
         self._preset_apply_worker = None
         self._preset_apply_progress = None
         self._preset_apply_preparing = False
@@ -974,18 +976,65 @@ class MainWindow(QMainWindow):
         )
         self._gb_image_cache = ImageCache()
         self._gb_image_loader = ImageLoader(self._gb_image_cache, parent=self)
-        page = GameBananaStorePage(
+        gb_page = GameBananaStorePage(
             client=self._gb_client,
             image_loader=self._gb_image_loader,
             local_game_id=self._game_service.current_game_id,
             mod_index=self._mod_manager,
             parent=self._stack,
         )
+        from src.ui.pages.nexus_store import NexusStorePage
+        from src.ui.pages.online_mods import OnlineModsPage
+
+        nexus_page = NexusStorePage(
+            local_game_id=self._game_service.current_game_id,
+            image_loader=self._gb_image_loader,
+            parent=self._stack,
+        )
+        page = OnlineModsPage(gb_page, nexus_page, parent=self._stack)
         page.open_settings_requested.connect(self._open_game_settings)
         page.open_local_mod_in_overview_requested.connect(self._open_local_mod_in_overview)
         # 下载完成后的安装：走与手动导入同一条后台流水线（见 _on_gb_install_requested）
         page.mod_install_requested.connect(self._on_gb_install_requested)
+        # Nexus 选定本地文件后的安装：同样走后台导入流水线（见 _on_nexus_install_requested）
+        page.nexus_install_requested.connect(self._on_nexus_install_requested)
+        # Nexus 未收录提示里的「打开游戏设置」与 GB 页同入口。
+        nexus_page.open_settings_requested.connect(self._open_game_settings)
+        page.api_key_missing_requested.connect(self._on_nexus_key_missing)
         return page
+
+    def _on_nexus_key_missing(self) -> None:
+        """切换到 Nexus Mods 前未配置 API Key 时，提示前往设置填写。"""
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setWindowTitle(tr("需要配置 Nexus Mods API Key"))
+        dialog.setText(
+            tr(
+                "切换到 Nexus Mods 需要先配置 API Key。\n"
+                "请在「设置 → 在线 Mod → Nexus Mods」中填写你自己的 Personal API Key。"
+            )
+        )
+        # 模态对话框不保证自动居中到主窗口：exec() 进入事件循环后，
+        # 用单次定时器把对话框中心对齐父窗口中心（QMessageBox 无 aboutToShow）。
+        def _center_dialog() -> None:
+            parent = dialog.parent()
+            if parent is not None and parent.isVisible() and dialog.isVisible():
+                dialog.move(parent.geometry().center() - dialog.rect().center())
+
+        _center_timer = QTimer(dialog)
+        _center_timer.setSingleShot(True)
+        _center_timer.timeout.connect(_center_dialog)
+        _center_timer.start(0)
+        open_button = dialog.addButton(tr("打开设置"), QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(tr("取消"), QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        # exec() 返回按钮角色整数而非按钮对象，须用 clickedButton() 比对。
+        if dialog.clickedButton() is open_button:
+            self._select_nav_page(self.PAGE_SETTINGS)
+            try:
+                self._settings_page.open_nexus_settings()
+            except Exception:
+                logger.exception("打开 Nexus 设置分区失败")
 
     # 信号连接
 
@@ -4114,6 +4163,8 @@ class MainWindow(QMainWindow):
             # 导入已结束，在下一轮事件循环继续处理商店安装队列，避免重入。
             if self._pending_gb_installs:
                 call_later(0, self, self._drain_gb_installs)
+            if self._pending_nexus_installs:
+                call_later(0, self, self._drain_nexus_installs)
             imported_count = sum(1 for _, mod in results if mod is not None)
             if imported_count <= 0:
                 return
@@ -4161,20 +4212,18 @@ class MainWindow(QMainWindow):
         self._pending_gb_installs.append(payload)
         self._drain_gb_installs()
 
-    @_invalidates_library_probe
-    def _drain_gb_installs(self) -> None:
-        """处理一个待安装请求；导入进行中时保留队列，等待完成回调继续处理。"""
+    def _pop_install_payload(self, queue: list) -> dict | None:
+        """取一个待安装请求；忙碌、导入进行中或队列为空时返回 None。"""
         if _plugin_operation_busy(self) or _deployment_operation_busy(self):
-            return
-        if self._import_active or not self._pending_gb_installs:
-            return
-        payload = self._pending_gb_installs.pop(0)
-        dm = self._gb_store_page._download_manager
-        owner = payload["_archive_consumer"]
-        # items 第 5 元素 = 透传给 ModIntakeService.plan_request 的额外参数
-        # （GameBanana 元数据 / auto_preview / NSFW 分级）；第 6 元素 = 仅显示名，
-        # 见 import_progress。
-        item = (
+            return None
+        if self._import_active or not queue:
+            return None
+        return queue.pop(0)
+
+    @staticmethod
+    def _install_item(payload: dict) -> tuple:
+        """把安装请求组装为导入流水线的 item（第 5 元素透传 plan，第 6 元素仅显示名）。"""
+        return (
             payload.get("archive_path", ""),
             payload.get("display_name", ""),
             "",
@@ -4182,6 +4231,16 @@ class MainWindow(QMainWindow):
             dict(payload.get("plan") or {}),
             payload.get("display_label", ""),
         )
+
+    @_invalidates_library_probe
+    def _drain_gb_installs(self) -> None:
+        """处理一个待安装请求；导入进行中时保留队列，等待完成回调继续处理。"""
+        payload = self._pop_install_payload(self._pending_gb_installs)
+        if payload is None:
+            return
+        dm = self._gb_store_page._download_manager
+        owner = payload["_archive_consumer"]
+        item = self._install_item(payload)
 
         def _done(results: list) -> None:
             """处理商店导入结果与可清理压缩包，并保证释放下载任务的安装所有权。"""
@@ -4208,6 +4267,46 @@ class MainWindow(QMainWindow):
             finally:
                 if self._pending_gb_installs:
                     call_later(0, self, self._drain_gb_installs)
+
+    def _on_nexus_install_requested(self, payload: object) -> None:
+        """将 Nexus 选定的本地文件送入与手动导入共用的后台流水线。"""
+        if not isinstance(payload, dict):
+            return
+        if not payload.get("archive_path") or not payload.get("node_id"):
+            logger.warning("Nexus 安装请求缺少必要字段，已忽略")
+            return
+        self._pending_nexus_installs.append(payload)
+        self._drain_nexus_installs()
+
+    @_invalidates_library_probe
+    def _drain_nexus_installs(self) -> None:
+        """处理一个待安装的 Nexus 请求；导入进行中时保留队列，等待完成回调继续处理。"""
+        payload = self._pop_install_payload(self._pending_nexus_installs)
+        if payload is None:
+            return
+        item = self._install_item(payload)
+
+        def _done(results: list) -> None:
+            """处理 Nexus 导入结果：导入成功后用详情首图补预览。"""
+            try:
+                mod = next((m for _, m in results if m is not None), None)
+                store = getattr(self._gb_store_page, "_nexus_page", None)
+                if store is not None and mod is not None:
+                    try:
+                        store.apply_install_result(payload, mod)
+                    except RuntimeError:
+                        pass  # 页面已销毁
+            except Exception:
+                logger.warning("Nexus 导入完成回调失败")
+
+        try:
+            self._do_import([item], payload["node_id"], on_done=_done)
+        except Exception:
+            logger.exception("无法启动 Nexus 安装")
+            self._import_active = False
+            self._import_controller = None
+            if self._pending_nexus_installs:
+                call_later(0, self, self._drain_nexus_installs)
 
     # 下载数据统计 / 清理
 

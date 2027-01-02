@@ -8,8 +8,8 @@ from contextlib import ExitStack
 from time import perf_counter
 
 import shiboken6
-from PySide6.QtCore import QObject, QRect, QSignalBlocker, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QObject, QRect, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -88,6 +88,40 @@ class _ProxyTestWorker(QObject):
         except Exception as e:
             ok, msg = False, tr("测试失败：{e}", e=e)
         self.finished.emit(ok, msg)
+
+
+class _NexusKeyTestWorker(QObject):
+    """在独立线程用当前 API Key 验证 Nexus Mods 连通性，结果通过信号返回。"""
+
+    finished = Signal(bool, str)
+
+    def __init__(self, api_key: str, proxy: str | None = None) -> None:
+        """保存待验证的 Key 与代理，将网络请求留给后台执行入口。"""
+        super().__init__()
+        self._api_key = api_key
+        self._proxy = proxy
+
+    def run(self) -> None:
+        """经 NexusClient.validate 验证，成功时返回用户名，失败时返回状态说明。"""
+        import asyncio
+
+        from src.services.nexus.client import NexusApiError, NexusClient
+        from src.utils.constants import APP_VERSION
+
+        async def _validate() -> dict:
+            client = NexusClient(self._api_key, proxy=self._proxy, version=APP_VERSION)
+            try:
+                return await client.validate()
+            finally:
+                await client.aclose()
+
+        try:
+            data = asyncio.run(_validate())
+            self.finished.emit(True, tr("验证通过：{name}", name=data.get("name", "")))
+        except NexusApiError as e:
+            self.finished.emit(False, str(e))
+        except Exception as e:
+            self.finished.emit(False, tr("测试失败：{e}", e=e))
 
 
 class _CacheSizeWorker(QObject):
@@ -826,11 +860,58 @@ class SettingsPage(BackgroundSettingsMixin, SettingsShellMixin, QWidget):
         self._upd_notify_combo.setMinimumWidth(190)
         self._add_row(gl2, tr("通知方式"), self._upd_notify_combo)
 
+        # Nexus Mods（只读浏览）：仅填写用户自己的 Personal API Key。
+        from src.services.nexus.constants import API_KEY_URL
+
+        nx, nxl = self._make_group(tr("Nexus Mods"), icon="globe")
+        self._nexus_api_key_input = QLineEdit()
+        self._nexus_api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._nexus_api_key_input.setPlaceholderText(tr("粘贴你的 Nexus Mods Personal API Key"))
+        self._nexus_api_key_input.setMinimumWidth(320)
+        self._nexus_key_test_btn = style_button(QPushButton(tr("测试连接")))
+        self._nexus_key_test_btn.clicked.connect(self._test_nexus_api_key)
+        key_controls = QHBoxLayout()
+        key_controls.setSpacing(8)
+        key_controls.addWidget(self._nexus_api_key_input, 1)
+        key_controls.addWidget(self._nexus_key_test_btn)
+        self._add_row(
+            nxl,
+            tr("API Key"),
+            key_controls,
+            tr("填写后即可在在线 Mod 页切换到 Nexus Mods 只读浏览；Key 仅保存在本机设置中。"),
+        )
+        self._nexus_key_status = text_label("", "help", wrap=True)
+        self._nexus_apply_btn = style_button(QPushButton(tr("申请 API Key")), icon="arrow")
+        self._nexus_apply_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(API_KEY_URL)))
+        apply_controls = QHBoxLayout()
+        apply_controls.addWidget(self._nexus_apply_btn)
+        apply_controls.addWidget(self._nexus_key_status, 1)
+        self._add_row(
+            nxl,
+            tr("申请地址"),
+            apply_controls,
+            tr("申请地址：{url}", url=API_KEY_URL),
+        )
+
         # 缓存占用与清理入口位于常规页。
 
         return SettingsCategoryPage(
             tr("在线 Mod"),
             [
+                (
+                    "nexus-mods",
+                    tr("Nexus Mods"),
+                    tr("配置 Nexus Mods API Key，用于在线 Mod 页的只读浏览。"),
+                    [
+                        nx,
+                        settings_note(
+                            tr(
+                                "Nexus Mods 的 API 下载仅对 Premium 账号开放；本阶段只读浏览，"
+                                "下载请前往 Nexus Mods 网页。公开版应用需向 Nexus Mods 注册后使用专属 Key。"
+                            )
+                        ),
+                    ],
+                ),
                 (
                     "online-proxy",
                     tr("在线 Mod 代理"),
@@ -856,6 +937,46 @@ class SettingsPage(BackgroundSettingsMixin, SettingsShellMixin, QWidget):
         """切换到常规设置中的网络代理分区。"""
         self._switch_settings_section(0)
         self._stack.widget(0).select_section("network")
+
+    def open_nexus_settings(self) -> None:
+        """切换到「在线 Mod → Nexus Mods」分区，供在线页未配置 Key 时跳转。"""
+        # 按分类名查找下标，不依赖分区顺序，避免新增/调整分区后跳错。
+        for index in range(self._stack.count()):
+            widget = self._stack.widget(index)
+            if getattr(widget, "category", None) == tr("在线 Mod"):
+                self._switch_settings_section(index)
+                try:
+                    widget.select_section("nexus-mods")
+                except Exception:
+                    pass
+                return
+
+    def _save_nexus_api_key(self) -> None:
+        """将输入框中的 Key 去除首尾空白后保存；空值表示尚未配置。"""
+        self._autosave("nexus.api_key", self._nexus_api_key_input.text().strip())
+
+    def _test_nexus_api_key(self) -> None:
+        """在后台线程验证当前输入的 Nexus API Key，不阻塞界面。"""
+        key = self._nexus_api_key_input.text().strip()
+        if not key:
+            self._nexus_key_status.setText(tr("请先填写 API Key。"))
+            return
+        self._nexus_key_status.setText(tr("正在验证…"))
+        from src.utils.proxy import get_active_proxy_url
+
+        worker = _NexusKeyTestWorker(key, proxy=get_active_proxy_url(self._config))
+        worker.finished.connect(self._on_nexus_key_test_finished)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(thread.quit)
+        thread.start()
+
+    def _on_nexus_key_test_finished(self, ok: bool, message: str) -> None:
+        """显示 Key 验证结果，验证通过时保存当前输入。"""
+        self._nexus_key_status.setText(message)
+        if ok:
+            self._save_nexus_api_key()
 
     def _refresh_proxy_summary(self) -> None:
         """按代理总开关和系统或手动模式，更新其他设置分区中的代理摘要。"""
@@ -1372,6 +1493,9 @@ class SettingsPage(BackgroundSettingsMixin, SettingsShellMixin, QWidget):
                 self._upd_notify_combo.setCurrentIndex(i)
                 break
 
+        # Nexus API Key（密码掩码回填；_load_settings 已阻断控件信号）
+        self._nexus_api_key_input.setText(str(self._config.get("nexus.api_key", "") or ""))
+
         # 先设置容量范围再设置当前值，避免值被旧范围截断；配置加载不触发自动保存。
         _img_range = int(self._config.get("gamebanana.image_cache_range_mb", 4096) or 4096)
         _img_cap = int(self._config.get("gamebanana.image_cache_max_mb", 0) or 0)
@@ -1459,6 +1583,8 @@ class SettingsPage(BackgroundSettingsMixin, SettingsShellMixin, QWidget):
         self._dl_auto_delete_check.toggled.connect(
             lambda v: self._autosave("gamebanana.delete_archive_after_install", v)
         )
+        # Nexus API Key 在编辑完成时保存，避免逐字写入与 Key 误触保存。
+        self._nexus_api_key_input.editingFinished.connect(self._save_nexus_api_key)
         self._import_format_combo.currentIndexChanged.connect(
             lambda _i: (
                 self._autosave("import.format", self._import_format_combo.currentData()),

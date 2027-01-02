@@ -179,6 +179,8 @@ class GbModDetailView(QFrame):
         has_local_md5: Callable[[str], bool] | None = None,
         is_file_installed: Callable[[int, int, str], bool] | None = None,
         updates_fetcher: Callable[[GbModProfile], None] | None = None,
+        open_button_text: str = "在 GameBanana 中查看",
+        connecting_text: str = "正在连接 GameBanana…",
         parent: QWidget | None = None,
     ) -> None:
         """绑定图片及安装状态查询接口，建立详情标签页、文件状态缓存和连接提示覆盖层。"""
@@ -197,6 +199,10 @@ class GbModDetailView(QFrame):
         # 首次打开空更新页时由上层异步请求更新，完成后刷新当前内容。
         # 没有请求回调时只渲染已有记录。
         self._updates_fetcher = updates_fetcher
+        self._open_button_text = open_button_text
+        self._connecting_text = connecting_text
+        # 遮罩重试链的开关：隐藏时置 False，挂起的延后重试不得再重新显示遮罩。
+        self._connecting_active = False
         self._updates_fetch_inflight = False  # 防止 Tab 反复切换重复拉取
         self._profile: GbModProfile | None = None
         # 记录当前期望的 Mod 标识；异步详情返回时需匹配此标识，
@@ -340,11 +346,15 @@ class GbModDetailView(QFrame):
 
     def _show_connecting(self) -> None:
         """设置连接提示文案并进入覆盖层定位与显示流程。"""
-        self._loading_overlay.set_text(tr("正在连接 GameBanana…"))
+        self._connecting_active = True
+        self._loading_overlay.set_text(tr(self._connecting_text))
         self._position_and_show_loading()
 
     def _position_and_show_loading(self) -> None:
         """等待面板获得可见尺寸后显示并启动加载指示器，布局未就绪时延后重试。"""
+        # 详情已就绪（_hide_connecting）后，挂起的重试不得再把遮罩显示回来。
+        if not self._connecting_active:
+            return
         # 首次显示前尺寸可能尚未确定，将覆盖层定位延迟至本轮布局完成。
         if not self.isVisible() or self.width() <= 0 or self.height() <= 0:
             call_later(0, self, self._position_and_show_loading)
@@ -360,10 +370,13 @@ class GbModDetailView(QFrame):
 
     def _hide_connecting(self) -> None:
         """隐藏详情连接或加载状态覆盖层。"""
+        self._connecting_active = False
         self._loading_overlay.hide()
 
     def show_load_failed(self) -> None:
         """将详情加载状态替换为失败提示。"""
+        # 失败提示由本方法直接显示，停止重试链，避免挂起的重试覆盖失败文案。
+        self._connecting_active = False
         self._loading_overlay.set_text(tr("连接失败，请检查网络后重新点击该 Mod"))
         self._reposition_loading_overlay()
         self._loading_overlay.show()
@@ -446,7 +459,7 @@ class GbModDetailView(QFrame):
         files_outer.addWidget(self.files_scroll_area, 1)
 
         # 详情加载后启用站点链接，供用户查看完整页面及评论。
-        self.gb_open_btn = QPushButton(tr("在 GameBanana 中查看"))
+        self.gb_open_btn = QPushButton(tr(self._open_button_text))
         self.gb_open_btn.setEnabled(False)
         self.gb_open_btn.clicked.connect(self._on_open_in_gamebanana)
         # 按钮居中，并与文件区域保留间距。

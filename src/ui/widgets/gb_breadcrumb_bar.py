@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -142,6 +143,23 @@ class _ScrollableCategoryPicker(QWidget):
         self._search.setFocus(Qt.FocusReason.PopupFocusReason)
 
 
+def apply_chevron_style(btn: QToolButton) -> None:
+    """把工具按钮改为文字 + 右侧 chevron 图标的下拉样式。
+
+    用 chevron 图标代替菜单指示器：Qt 默认把指示器画到文字下方，
+    TextBesideIcon 又会把它放到图标位。图标 + NoArrow + 右到左布局
+    可让 chevron 稳定落在文字右侧并与文字垂直居中。
+    """
+    btn.setAutoRaise(True)
+    icons.apply_icon(btn, "actions/chevron-down", "text.secondary")
+    btn.setIconSize(QSize(12, 12))
+    btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    btn.setArrowType(Qt.ArrowType.NoArrow)
+    # 隐藏内置菜单指示器，避免与 chevron 图标叠成两个箭头。
+    btn.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
+
+
 class GbBreadcrumbBar(QFrame):
     """面包屑栏。"""
 
@@ -149,6 +167,8 @@ class GbBreadcrumbBar(QFrame):
     path_changed = Signal(list)
     # 用户打开某段下拉 → 需要拉子分类；参数：父分类 id（首段以外）
     children_requested = Signal(int)
+    # 用户在首段来源选择器中切换来源；参数：来源 id（"gamebanana" | "nexus"）
+    source_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """初始化分类路径、子分类缓存以及各路径节点的菜单选择器引用。"""
@@ -164,8 +184,31 @@ class GbBreadcrumbBar(QFrame):
         # 记录打开菜单的段索引，以便异步分类返回后更新对应选择器。
         self._open_picker_index: int | None = None
         self._pickers: dict[int, _ScrollableCategoryPicker] = {}
+        # 来源选择器（游戏名前）：默认 GameBanana，切换时发出 source_changed。
+        self._source_visible = False
+        self._source_id = "gamebanana"
+        self._source_label = "GameBanana"
+        self._source_button: QToolButton | None = None
 
     # 公开操作接口。
+    def set_source_selector(self, source_id: str, label: str) -> None:
+        """显示来源选择器并设定当前来源（游戏名前，带下拉菜单）。"""
+        self._source_visible = True
+        self._source_id = source_id
+        self._source_label = label
+        self._rebuild()
+
+    def set_source(self, source_id: str, label: str) -> None:
+        """同步当前来源显示，不发出 source_changed（由调用方决定切换时机）。"""
+        self._source_id = source_id
+        self._source_label = label
+        if self._source_visible:
+            self._rebuild()
+
+    def source_button_text(self) -> str:
+        """返回来源选择器当前显示的文字，供测试与调试使用。"""
+        return self._source_label
+
     def set_path(self, path: list[GbCategory]) -> None:
         """保存分类路径副本并重建路径按钮与菜单。"""
         self._path = list(path)
@@ -242,6 +285,29 @@ class GbBreadcrumbBar(QFrame):
         # 重建时清理旧选择器，下一次打开菜单时重新创建。
         self._pickers.clear()
         self._open_picker_index = None
+        self._source_button = None
+        if self._source_visible:
+            src_btn = QToolButton()
+            apply_chevron_style(src_btn)
+            src_btn.setText(self._source_label)
+            src_btn.setObjectName("crumbSource")
+            src_menu = QMenu(src_btn)
+            # 互斥组：点选一个来源时自动取消另一个，避免两个都显示选中。
+            src_group = QActionGroup(src_menu)
+            src_group.setExclusive(True)
+            for sid, label in (("gamebanana", "GameBanana"), ("nexus", "Nexus Mods")):
+                act = src_menu.addAction(label)
+                src_group.addAction(act)
+                act.setCheckable(True)
+                act.setChecked(sid == self._source_id)
+                act.triggered.connect(lambda _checked=False, s=sid: self.source_changed.emit(s))
+            src_btn.setMenu(src_menu)
+            src_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self._layout.addWidget(src_btn)
+            self._source_button = src_btn
+            sep = QLabel("/")
+            sep.setStyleSheet(f"color:{theme.color('text.tertiary')}; padding:0 4px;")
+            self._layout.addWidget(sep)
         for i, cat in enumerate(self._path):
             if i > 0:
                 sep = QLabel("/")
@@ -256,6 +322,7 @@ class GbBreadcrumbBar(QFrame):
                 # 首段不带菜单
             else:
                 btn.setText(label)
+                apply_chevron_style(btn)
                 btn.setObjectName("crumbSeg")
                 menu = QMenu(btn)
                 self._style_category_menu(menu)

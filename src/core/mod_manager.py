@@ -543,8 +543,6 @@ class ModManager:
                 "(SELECT COUNT(*) FROM mods m JOIN subtree s ON s.node_id=m.node_id WHERE s.root_id=n.id) AS mod_count,"
                 "(SELECT COALESCE(SUM(d.state='active'),0) FROM mods m JOIN subtree s ON s.node_id=m.node_id "
                 "JOIN deployment_records d ON d.mod_id=m.mod_id WHERE s.root_id=n.id) AS enabled_count "
-                ","
-                "(SELECT COUNT(*) FROM nodes c WHERE c.parent_id=n.id AND c.node_type='character') AS child_char_count "
                 "FROM nodes n WHERE n.id=? AND n.game_id=?",
                 (gid, gid, node_id, gid),
             )
@@ -553,8 +551,9 @@ class ModManager:
         if row is None:
             return None
         node = Node.from_row(row)
-        # 分类行分母 = 直属角色数（子文件夹数）；角色行分母 = 子树 mod 数。
-        node.mod_count = row["child_char_count"] if node.node_type == "category" else row["mod_count"]
+        # 分类与角色统一：分母均为子树 Mod 数，与分子 enabled_count 同口径，
+        # 恒有 启用 ≤ 总数（如“角色”分类下 4 个 Mod 直接挂载时显示 4/4）。
+        node.mod_count = row["mod_count"]
         node.enabled_count = row["enabled_count"]
         if node.thumbnail:
             node.thumbnail = str(self._index.paths.resolve_image(node.id, json.loads(node.thumbnail)))
@@ -575,8 +574,6 @@ class ModManager:
                 "(SELECT COUNT(*) FROM mods m JOIN subtree s ON s.node_id=m.node_id WHERE s.root_id=n.id) AS mod_count,"
                 "(SELECT COALESCE(SUM(d.state='active'),0) FROM mods m JOIN subtree s ON s.node_id=m.node_id "
                 "JOIN deployment_records d ON d.mod_id=m.mod_id WHERE s.root_id=n.id) AS enabled_count "
-                ","
-                "(SELECT COUNT(*) FROM nodes c WHERE c.parent_id=n.id AND c.node_type='character') AS child_char_count "
                 "FROM nodes n WHERE n.game_id=? ORDER BY n.sort_order,n.name",
                 (gid, gid, gid),
             )
@@ -585,7 +582,8 @@ class ModManager:
         result = []
         for row in rows:
             node = Node.from_row(row)
-            node.mod_count = row["child_char_count"] if node.node_type == "category" else row["mod_count"]
+            # 与 get_character 一致：分类与角色的分母统一为子树 Mod 数。
+            node.mod_count = row["mod_count"]
             node.enabled_count = row["enabled_count"]
             if node.thumbnail:
                 node.thumbnail = str(self._index.paths.resolve_image(node.id, json.loads(node.thumbnail)))

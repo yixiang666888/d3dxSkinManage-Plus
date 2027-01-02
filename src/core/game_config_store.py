@@ -33,6 +33,7 @@ class GameConfigStore:
         "last_game_id": "",
         "current_presets": {},
         "gamebanana_overrides": {},
+        "nexus_overrides": {},
     }
 
     # 游戏必填字段须为字符串，id 和 resource_dir 还须非空；可选元数据出现时校验类型。
@@ -251,6 +252,18 @@ class GameConfigStore:
     def set_gamebanana_overrides(self, overrides: dict) -> bool:
         """替换 GameBanana 覆盖配置并保存，返回写入是否成功。"""
         self._data["gamebanana_overrides"] = overrides
+        return self._write()
+
+    def get_nexus_overrides(self) -> dict:
+        """返回 Nexus Mods 游戏映射（英文名 → domain_name）的副本。"""
+        mapping = self._data.get("nexus_overrides")
+        if not isinstance(mapping, dict):
+            return {}
+        return json.loads(json.dumps(mapping))
+
+    def set_nexus_overrides(self, overrides: dict) -> bool:
+        """替换 Nexus Mods 覆盖配置并保存，返回写入是否成功。"""
+        self._data["nexus_overrides"] = overrides
         return self._write()
 
     # 杂项

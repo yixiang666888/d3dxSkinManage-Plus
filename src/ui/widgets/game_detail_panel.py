@@ -103,6 +103,12 @@ class GameDetailPanel(QWidget):
             )
         )
         form.addRow(tr("英文名称"), self._name_en)
+        # 英文别名：英文名匹配不到在线游戏时，用别名再搜一次（不分来源）。
+        self._name_alias = QLineEdit()
+        self._name_alias.setToolTip(
+            tr("英文名匹配不到在线游戏时，用英文别名再搜一次；官方名与英文名不一致时可填写。")
+        )
+        form.addRow(tr("英文别名"), self._name_alias)
         self._exe = QLineEdit()
         self._exe.setPlaceholderText(tr("程序路径，可附加启动参数"))
         self._exe.setToolTip(tr("可在程序路径后填写启动参数。路径含空格时，建议用双引号括起。"))
@@ -185,6 +191,7 @@ class GameDetailPanel(QWidget):
         self._title.setText(title + (tr("\u3000（当前环境）") if is_active else ""))
         self._name.setText(game.name or "")
         self._name_en.setText(game.name_en or "")
+        self._name_alias.setText(game.name_alias or "")
         self._exe.setText(game.exe_path or "")
         self._migoto.setText(game.migoto_path or "")
         self._mods.setText(game.mods_path or "")
@@ -210,6 +217,7 @@ class GameDetailPanel(QWidget):
             "id": self._game.id if self._game else "",
             "name": self._name.text().strip(),
             "name_en": self._name_en.text().strip(),
+            "name_alias": self._name_alias.text().strip(),
             "exe_path": self._exe.text().strip(),
             "migoto_path": self._migoto.text().strip(),
             "mods_path": self._mods.text().strip(),
@@ -222,6 +230,7 @@ class GameDetailPanel(QWidget):
         return bool(
             self._name.text().strip()
             or self._name_en.text().strip()
+            or self._name_alias.text().strip()
             or self._exe.text().strip()
             or self._migoto.text().strip()
             or self._mods.text().strip()

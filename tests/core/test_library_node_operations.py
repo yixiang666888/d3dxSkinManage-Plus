@@ -135,6 +135,79 @@ def test_get_character_is_local_and_counts_use_deployment_join(manager, monkeypa
     assert manager.get_character(child.id).enabled_count == 1
 
 
+def test_category_with_direct_mods_uses_subtree_mod_count(manager):
+    """分类与角色统一：分母均为子树 Mod 数，Mod 直接挂在分类下时显示 2/2 而非 2/0。"""
+    from src.core.mod_identity import new_mod_id
+
+    category = manager.add_character("角色")
+    items = []
+    for name in ("Acheron", "Kafka"):
+        folder = manager._index.paths.node_path(category.id) / name
+        folder.mkdir()
+        body = folder / f"{name}.zip"
+        with zipfile.ZipFile(body, "w") as archive:
+            archive.writestr("mod.ini", "[Constants]\nx=1\n")
+        item = Mod(
+            mod_id=new_mod_id(),
+            game_id="g",
+            node_id=category.id,
+            folder_name=name,
+            name=name,
+            path=str(body),
+            content_hash=Mod.compute_sha1(str(body)),
+            imported_at="2026-10-06T00:00:00",
+        )
+        assert manager._index.add_mod(item)
+        items.append(item)
+    for item in items:
+        manager._index._db().execute(
+            "INSERT INTO deployment_records VALUES(?,'active','target')", (item.mod_id,)
+        )
+    manager._index._db().commit()
+
+    node = manager.get_character(category.id)
+    assert node.node_type == "category"
+    assert node.mod_count == 2
+    assert node.enabled_count == 2
+    listed = {c.id: c for c in manager.get_characters("g")}
+    assert listed[category.id].mod_count == 2
+    assert listed[category.id].enabled_count == 2
+
+
+def test_category_grouping_characters_uses_subtree_mod_count(manager):
+    """分类下有角色子节点时，分母仍为子树 Mod 数，不再是直属角色数。"""
+    from src.core.mod_identity import new_mod_id
+
+    a, _b, child, item = setup_tree(manager)
+    folder = manager._index.paths.node_path(child.id) / "Second"
+    folder.mkdir()
+    body = folder / "Second.zip"
+    with zipfile.ZipFile(body, "w") as archive:
+        archive.writestr("mod.ini", "[Constants]\nx=1\n")
+    second = Mod(
+        mod_id=new_mod_id(),
+        game_id="g",
+        node_id=child.id,
+        folder_name="Second",
+        name="Second",
+        path=str(body),
+        content_hash=Mod.compute_sha1(str(body)),
+        imported_at="2026-10-06T00:00:00",
+    )
+    assert manager._index.add_mod(second)
+    for mod in (item, second):
+        manager._index._db().execute(
+            "INSERT INTO deployment_records VALUES(?,'active','target')", (mod.mod_id,)
+        )
+    manager._index._db().commit()
+
+    # 直属角色数只有 1，但子树共有 2 个 Mod：分母应为 2。
+    node = manager.get_character(a.id)
+    assert node.mod_count == 2
+    assert node.enabled_count == 2
+    assert manager.get_character(child.id).mod_count == 2
+
+
 def test_resource_directory_move_does_not_update_projection_rows(manager):
     a, b, child, item = setup_tree(manager)
     statements = []

@@ -138,6 +138,7 @@ class IntakeRequest:
     excluded_previews: tuple[str, ...] = ()
     age_rating: str = ""
     gamebanana_metadata: dict | None = None
+    nexus_metadata: dict | None = None
     force_age_rating: str = ""
     # GameBanana 正文纯文本；仅当本地描述为空时填入 info.description。
     description: str = ""
@@ -250,6 +251,7 @@ class ModIntakeService:
         excluded_previews: tuple[str, ...] = (),
         age_rating: str = "",
         gamebanana_metadata: dict | None = None,
+        nexus_metadata: dict | None = None,
         force_age_rating: str = "",
         description: str = "",
         context: str = "external",
@@ -310,6 +312,7 @@ class ModIntakeService:
             excluded_previews=tuple(excluded_previews),
             age_rating=age_rating,
             gamebanana_metadata=(dict(gamebanana_metadata) if gamebanana_metadata is not None else None),
+            nexus_metadata=(dict(nexus_metadata) if nexus_metadata is not None else None),
             force_age_rating=force_age_rating,
             description=description,
             existing_hashes=snapshot.existing_hashes,
@@ -624,6 +627,15 @@ class ModIntakeService:
                     mod.info.url = str(gb["page_url"])
                 if not mod.info.version and gb.get("version"):
                     mod.info.version = str(gb["version"])
+            nx = request.nexus_metadata or {}
+            if nx:
+                mod.info.custom_data["nexus"] = dict(nx)
+                if not mod.info.author and nx.get("author"):
+                    mod.info.author = str(nx["author"])
+                if not mod.info.url and nx.get("page_url"):
+                    mod.info.url = str(nx["page_url"])
+                if not mod.info.version and nx.get("version"):
+                    mod.info.version = str(nx["version"])
             if request.description and not mod.info.description:
                 mod.info.description = request.description
             if request.force_age_rating and mod.info.age_rating == AgeRating.G:

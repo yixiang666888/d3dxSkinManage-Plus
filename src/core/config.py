@@ -168,6 +168,11 @@ class Config:
                 "notify_style": "badge",  # "badge"=仅角标 | "badge_toast"=角标+状态栏
             },
         },
+        "nexus": {
+            # 用户自己的 Nexus Mods Personal API Key。空字符串表示尚未配置；
+            # Key 只能由用户在设置页填写，禁止写入代码或随程序分发。
+            "api_key": "",
+        },
         # 程序自身自动更新（区别于 gamebanana.update_check 的「Mod」更新）
         "app_update": {
             "on_startup": True,  # 启动时静默检查（带 24h 节流）

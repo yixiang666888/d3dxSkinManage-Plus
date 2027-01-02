@@ -49,6 +49,7 @@ _PLAN_EXTRA_KEYS = frozenset(
         "auto_preview",
         "excluded_previews",
         "gamebanana_metadata",
+        "nexus_metadata",
         "force_age_rating",
         "description",
         "context",

@@ -122,3 +122,28 @@ def test_back_button_emits_signal(qtbot, fake_image_loader):
     qtbot.addWidget(view)
     with qtbot.waitSignal(view.back_requested, timeout=1000):
         view.back_btn.click()
+
+
+def test_loading_overlay_stays_hidden_after_profile_when_panel_shown_late(qtbot, fake_image_loader):
+    """Nexus 流程：浮层未滑入时先 show_loading_for，取回 profile 后才显示面板。
+
+    挂起的遮罩延后重试不得在 load_profile 隐藏遮罩之后把它重新显示出来。
+    """
+    from PySide6.QtWidgets import QApplication
+
+    view = GbModDetailView(image_loader=fake_image_loader)
+    qtbot.addWidget(view)
+    view.show_loading_for(_rec(rid=1, name="First Mod"))
+    view.load_profile(_profile(mid=1, name="First Mod", files=1, previews=1))
+    assert not view._loading_overlay.isVisible()
+    view.show()
+    for _ in range(5):
+        QApplication.processEvents()
+    assert not view._loading_overlay.isVisible()
+
+
+def test_connecting_text_is_configurable(qtbot, fake_image_loader):
+    view = GbModDetailView(image_loader=fake_image_loader, connecting_text="正在连接 Nexus Mods…")
+    qtbot.addWidget(view)
+    view.show_loading_for(_rec())
+    assert view._loading_overlay._label.text() == "正在连接 Nexus Mods…"

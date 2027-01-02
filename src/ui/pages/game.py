@@ -967,6 +967,7 @@ class GamePage(QWidget):
             id=fields["id"],
             name=fields["name"],
             name_en=fields["name_en"],
+            name_alias=fields.get("name_alias", ""),
             exe_path=fields["exe_path"],
             migoto_path=fields["migoto_path"],
             mods_path=fields["mods_path"],
